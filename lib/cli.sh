@@ -23,6 +23,24 @@ main() {
     print_node_list
     echo
     ;;
+  logs)
+    require_root
+    init_storage
+    if [ -s "${BASE_DIR}/logs/mihomo.log" ]; then
+      tail -n "${2:-100}" "${BASE_DIR}/logs/mihomo.log"
+    else
+      print_warn "日志不存在：${BASE_DIR}/logs/mihomo.log"
+    fi
+    ;;
+  log_stop)
+    require_root
+    init_storage
+    if [ -s "${BASE_DIR}/logs/stop_reason.log" ]; then
+      cat "${BASE_DIR}/logs/stop_reason.log"
+    else
+      print_warn "没有停止原因日志。"
+    fi
+    ;;
   sub)
     require_root
     case "${2:-}" in
