@@ -810,6 +810,11 @@ dns_servers="" render_config
 # mm sub：base64 订阅输出（6 节点）
 assert_eval_true "sub 输出非空 base64" 'c="$(sub_command)"; [ "${#c}" -gt 100 ] && [[ "${c}" =~ ^[A-Za-z0-9+/=]+$ ]]'
 assert_eval_true "sub 解码后包含节点链接" 'c="$(sub_command)"; printf %s "${c}" | base64 -d | grep -q "vless://"'
+assert_eq "sub_mode 默认 temp" "temp" "$(unset -v sub_mode; sub_mode)"
+assert_eq "sub_mode worker" "worker" "$(sub_mode=worker; sub_mode)"
+assert_eq "sub_worker_base 补 https" "https://sub.example.com" "$(sub_domain=sub.example.com; sub_worker_base)"
+assert_eq "sub_worker_base 去尾斜杠" "https://sub.example.com" "$(sub_domain=https://sub.example.com/; sub_worker_base)"
+assert_eq "sub_machine 规范化" "my-node" "$(sub_machine='My Node!'; sub_machine)"
 
 # 重复 ins：端口已被现有节点占用，全部跳过 → added=0 退出码 1（子 shell 中运行以捕获 exit）
 assert_eval_false "重复 ins 端口冲突时拒绝" '( auto_install ins )'

@@ -300,7 +300,11 @@ install_core() {
   init_storage
   sync_project_assets_from_source
   install_mihomo_core
-  install_cloudflared_bin
+  if argo_required; then
+    install_cloudflared_bin
+  else
+    print_info "未启用 Argo，跳过 cloudflared 安装。"
+  fi
   ensure_low_memory_guard
   render_config
   apply_network_tune

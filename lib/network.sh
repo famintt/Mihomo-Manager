@@ -95,15 +95,19 @@ get_public_ip() {
       [ -n "${probe_tmp}" ] || probe_tmp="$(mktemp -d 2>/dev/null || true)"
       [ -n "${probe_tmp}" ] || probe_tmp="${TMPDIR:-/tmp}/ipprobe.$$"
       mkdir -p "${probe_tmp}"
+      local -a probe_pids=()
       _i=0
       for _u in "${probe_urls[@]}"; do
         # 子 shell 继承 ERR trap：内部 curl|tr 管线在低可达源失败时会打出
         # "命令执行失败: node-cmd.sh:38" 红字噪音(8b77816 只兜了缓存写)。
         # 管线尾部补 || true,让失败静默收敛(本探测本就容忍部分源失败)。
         (curl -fsS --max-time 5 ${flag} "$_u" 2>/dev/null | tr -d '\r\n' || true) >"${probe_tmp}/${_i}" &
+        probe_pids+=("$!")
         _i=$((_i + 1))
       done
-      wait || true
+      for _pid in "${probe_pids[@]}"; do
+        wait "${_pid}" 2>/dev/null || true
+      done
       for _f in "${probe_tmp}"/*; do
         [ -f "${_f}" ] || continue
         if rawip="$(extract_public_ip "$(tr -d '\r\n' <"${_f}" 2>/dev/null || true)")"; then

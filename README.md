@@ -45,11 +45,16 @@ vlrt=2083 hypt=2082 name='HK' mm rep      # 已安装时
 | `ws_path` | WS 路径 | 随机 |
 | `up_mbps` `down_mbps` | HY2 带宽 | 200 |
 | `socks5_username` `socks5_password` | SOCKS5 账号 | user / 随机 |
-| `net_tune` | 网络内核调优（BBR+fq+缓冲，自动测速优化参数；`0/off/no` 关闭） | 开启 |
-| `net_tune_region` | 自动优化档位：`asia`（保守）或 `overseas`（大缓冲），未设时按实测延迟自动推断（v1.2.3） | 按延迟自动 |
-| `net_tune_bandwidth_mbps` | 显式指定带宽（Mbps），跳过自动测速直接按档位优化 | 自动测速 |
-| `NET_TUNE_SKIP_SPEEDTEST=1` | 跳过自动测速（缺少 speedtest 或网络受限时回退 1000Mbps 档位） | 未设置 |
-| `NET_TUNE_SKIP_CONFIRM=1` | 跳过测速后的交互确认（非交互环境默认跳过） | 交互环境确认 |
+| `net_tune` | 网络内核调优（BBR+fq，固定参数对齐 jyucoeng/singbox-tools bbr.sh；`0/off/no` 关闭） | 开启 |
+| `net_tune_mtu` | 可选：显式设置默认网卡 MTU（576-9000）；不填保持系统值 | 不修改 |
+| `net_tune_fq_quantum` / `net_tune_fq_initial_quantum` | fq qdisc 参数（默认 18028 / 90140） | jyucoeng 默认值 |
+| `net_tune_tcp_rmem_max` / `net_tune_tcp_wmem_max` | TCP 自动调优上限（默认 32MB） | 33554432 |
+| `net_tune_tcp_limit_output_bytes` | 单次发送配额（默认 4MB） | 4194304 |
+| `sub` | `sub=1` 启用订阅生成；配合 `sub_mode=worker` 上报到 singbox-sub-worker | 关闭 |
+| `sub_mode` | 订阅模式：`worker`（固定 Worker，推荐）或 `temp`（临时隧道，兼容旧用法） | `temp` |
+| `sub_domain` | singbox-sub-worker 域名，如 `https://sbsub.example.com` | 空 |
+| `sub_token` | singbox-sub-worker 的 `TOKEN`，上报和读取共用 | 空 |
+| `sub_machine` | Worker 中的机器 slug，默认取 `name` 或主机名并转小写 | 自动 |
 
 ## WS-TLS + CDN（CF 证书方案，v1.2.4）
 
@@ -78,12 +83,41 @@ mm           交互菜单（安装/添加/查看/删除/重启/状态/更新/卸
 mm rep|ins   环境变量一键安装（自动快照备份；rep 端口非法时直接拒绝，不动现有数据）
 mm list      查看节点与分享链接
 mm sub [文件] 输出 base64 订阅（不带参数打印到 stdout，带文件参数写入文件）
+mm sub url   查看/生成固定订阅链接
+mm sub status 查看订阅服务状态
 mm delall    删除全部节点（含证书，自动快照）
 mm restore   从最近一次快照恢复节点
 mm un        卸载
 ```
 
 分享链接默认使用 IPv4；菜单「9. 全局设置」可切换 `v4 / v6 / auto`（仅双栈机器需要调整）。
+
+## 订阅设置（v0.2.0）
+
+推荐使用固定 Worker 订阅：管理器生成全部节点链接的 base64，上报到 [singbox-sub-worker](https://github.com/plitoy/singbox-sub-worker)，客户端使用固定域名；服务器重启后订阅 URL 不变。
+
+```bash
+sub=1 \
+sub_mode=worker \
+sub_domain='https://sbsub.example.com' \
+sub_token='<singbox-sub-worker 的 TOKEN>' \
+bash <(curl -fsSL https://github.com/plitoy/Mihomo-Manager/releases/latest/download/install.sh) rep
+```
+
+- `sub_domain` 填 Worker 的自定义域名或 `*.workers.dev` 地址；
+- `sub_token` 只填原始值，不要带引号或 `TOKEN=`；
+- `sub_machine` 可选，默认用 `name` 或主机名生成小写 slug；
+- 安装完成后会输出：
+
+```text
+https://sbsub.example.com/sub/<machine>/<TOKEN>
+```
+
+- 也支持全量合并地址：`https://sbsub.example.com/sub/<TOKEN>`（不带 `/all`）；
+- 相关命令：`mm sub url`、`mm sub status`、`mm sub stop`；
+- Worker 不可达时不会影响 mihomo 节点安装，只打印订阅上报失败警告。
+
+兼容旧的临时隧道模式：不设置 `sub_mode=worker` 时，`sub=1` 仍会在 `127.0.0.1:18080` 启动静态订阅服务并通过第二个临时 cloudflared 暴露；该域名重启会变化，仅适合测试。
 
 ## MTProxy（Go mtg，独立脚本）
 
