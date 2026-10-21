@@ -45,11 +45,10 @@ vlrt=2083 hypt=2082 name='HK' mm rep      # 已安装时
 | `ws_path` | WS 路径 | 随机 |
 | `up_mbps` `down_mbps` | HY2 带宽 | 200 |
 | `socks5_username` `socks5_password` | SOCKS5 账号 | user / 随机 |
-| `net_tune` | 网络内核调优（BBR+fq，固定参数对齐 jyucoeng/singbox-tools bbr.sh；`0/off/no` 关闭） | 开启 |
-| `net_tune_mtu` | 可选：显式设置默认网卡 MTU（576-9000）；不填保持系统值 | 不修改 |
-| `net_tune_fq_quantum` / `net_tune_fq_initial_quantum` | fq qdisc 参数（默认 18028 / 90140） | jyucoeng 默认值 |
-| `net_tune_tcp_rmem_max` / `net_tune_tcp_wmem_max` | TCP 自动调优上限（默认 32MB） | 33554432 |
-| `net_tune_tcp_limit_output_bytes` | 单次发送配额（默认 4MB） | 4194304 |
+| `net_tune` | 网络内核调优（BBR+fq+缓冲，自动测速优化参数；`0/off/no` 关闭） | 开启 |
+| `net_tune_region` | 自动优化档位：`asia`（保守）或 `overseas`（大缓冲），未设时按实测延迟自动推断 | 按延迟自动 |
+| `net_tune_bandwidth_mbps` | 显式指定带宽（Mbps），跳过自动测速直接按档位优化 | 自动测速 |
+| `NET_TUNE_SKIP_SPEEDTEST=1` | 跳过自动测速（缺少 speedtest 或网络受限时回退 1000Mbps 档位） | 未设置 |
 | `sub` | `sub=1` 启用订阅生成；配合 `sub_mode=worker` 上报到 singbox-sub-worker | 关闭 |
 | `sub_mode` | 订阅模式：`worker`（固定 Worker，推荐）或 `temp`（临时隧道，兼容旧用法） | `temp` |
 | `sub_domain` | singbox-sub-worker 域名，如 `https://sbsub.example.com` | 空 |
