@@ -239,6 +239,8 @@ print_cli_usage() {
   ins        追加式一键安装：备份后保留已有节点，按环境变量追加节点并启动
   list       查看节点与分享链接
   sub [文件] 输出 base64 订阅内容（不带文件参数打印到 stdout，带则写入文件）
+  sub url    查看/生成固定订阅链接
+  sub status 查看订阅状态
   delall     删除全部节点（含证书）并重启服务
   restore    从最近一次状态备份恢复节点
   un         卸载本项目
