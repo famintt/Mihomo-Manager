@@ -216,11 +216,11 @@
       </section>
 
       <section class="card">
-        <h2>③ SNI 配置 <span class="tip">SNI 留空默认 www.apple.com</span></h2>
+        <h2>③ SNI 配置 <span class="tip">Reality 留空默认 www.cloudflare.com；其他协议 www.apple.com</span></h2>
         <div class="row">
           <label>Reality 伪装域名 <span class="pill">vl_sni</span></label>
           <div class="ctl">
-            <input type="text" id="vl_sni" class="has-pick" placeholder="留空默认 www.apple.com">
+            <input type="text" id="vl_sni" class="has-pick" placeholder="留空默认 www.cloudflare.com">
             <select class="pick sni-pick" data-target="vl_sni"><option value="">选择…</option></select>
           </div>
         </div>
@@ -962,7 +962,7 @@
   renderCmdList('mtp-cmds', MTP_CMDS);
 
   // SNI 伪装域名候选（下拉选择填入输入框，输入框仍可手输，留空用内置默认值）
-  var SNI_LIST = ['www.apple.com', 'www.bing.com', 'www.ua.edu', 'www.yahoo.com', 'dl.google.com'];
+  var SNI_LIST = ['www.cloudflare.com', 'www.apple.com', 'www.bing.com', 'www.ua.edu', 'www.yahoo.com', 'dl.google.com'];
   document.querySelectorAll('select.sni-pick').forEach(function (sel) {
     SNI_LIST.forEach(function (d) {
       var o = document.createElement('option');

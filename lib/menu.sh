@@ -238,6 +238,11 @@ print_cli_usage() {
   rep        覆盖式一键安装：备份后清空已有节点，按环境变量重建并启动
   ins        追加式一键安装：备份后保留已有节点，按环境变量追加节点并启动
   list       查看节点与分享链接
+  add         按参数添加单个节点（sbm add --help）
+  sni         检测并推荐 Reality SNI
+  status      查看服务/节点状态
+  doctor      配置与服务健康检查
+  fw          防火墙查看/放行/关闭
   sub [文件] 输出 base64 订阅内容（不带文件参数打印到 stdout，带则写入文件）
   sub url    查看/生成固定订阅链接
   sub status 查看订阅状态

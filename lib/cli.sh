@@ -23,6 +23,26 @@ main() {
     print_node_list
     echo
     ;;
+  add)
+    require_root
+    cli_add "${@:2}"
+    ;;
+  sni)
+    require_root
+    cli_sni
+    ;;
+  status)
+    require_root
+    cli_status
+    ;;
+  doctor)
+    require_root
+    cli_doctor || exit 1
+    ;;
+  fw)
+    require_root
+    cli_fw "${@:2}"
+    ;;
   logs)
     require_root
     init_storage

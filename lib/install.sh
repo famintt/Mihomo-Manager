@@ -377,7 +377,8 @@ uninstall_project() {
     (crontab -l 2>/dev/null | grep -Fv "${WATCHDOG_TARGET}" | grep -Fv "no crontab for" || true) | crontab -
   fi
 
-  rm -rf "${BASE_DIR}" "${LIB_DIR}" "${INSTALL_BIN}" "${MIHOMO_BIN}" "${CLOUDFLARED_BIN}"
+  rm -rf "${BASE_DIR}" "${LIB_DIR}" "${INSTALL_BIN}" "${MIHOMO_BIN}"
+  print_info "保留 cloudflared（可能被其他项目共用）。"
   release_lock
   print_ok "项目已卸载。"
   return 0
