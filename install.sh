@@ -51,7 +51,7 @@ PROJECT_VERSION="v1.0.4"
 PACKAGE_NAME="mihomo-manager-v1.0.4.tar.gz"
 # 发布流程：scripts/build-release-bundle.sh 构建可复现 bundle，其 SHA256 与此处一致
 # （占位值：构建 release bundle 后由 sha256sum 回填）
-PACKAGE_SHA256="251326ef61abae41f8b0d35e3ec7318a2ab602c8a382b2a5ae55c2697dd7c4a0"
+PACKAGE_SHA256="f6fad1ae80c1c18784274477f6d0d3270b44dd3248db54a559f49a4e28969049"
 PACKAGE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${PROJECT_VERSION}/${PACKAGE_NAME}"
 
 INSTALL_BIN="/usr/local/bin/mm"

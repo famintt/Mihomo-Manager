@@ -234,7 +234,7 @@ cli_fw() {
       if command -v ufw >/dev/null 2>&1; then ufw status
       elif command -v firewall-cmd >/dev/null 2>&1; then firewall-cmd --list-all
       elif command -v iptables >/dev/null 2>&1; then iptables -S INPUT
-      else print_warn "未检测到 ufw/firewalld/iptables"; return 1
+      else print_warn "未检测到 ufw/firewalld/iptables"; return 0
       fi
       ;;
     open|close)
