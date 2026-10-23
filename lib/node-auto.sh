@@ -30,7 +30,10 @@ tls_sni_auto() {
   mode="$(env_var "cert")"
   mode="${mode:-self}"
   case "${raw,,}" in
-  "" | auto)
+  "")
+    env_domain_or_default "${key}" "${fallback}"
+    ;;
+  auto)
     if [ "${mode}" = "custom" ]; then
       print_warn "${key}=auto 不能用于自定义证书，回退 ${fallback}；请填写证书域名。"
       printf '%s' "${fallback}"

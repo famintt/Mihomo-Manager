@@ -36,9 +36,13 @@ prompt_reality_sni() {
 prompt_tls_sni() {
   local value detected
   while true; do
-    value="$(prompt_with_default "SNI 域名（留空/auto 自动检测；自定义证书必须填写证书域名）" "auto")"
+    value="$(prompt_with_default "SNI 域名（留空=${DEFAULT_TLS_SERVER}；输入 auto 自动检测；自定义证书必须填写证书域名）" "${DEFAULT_TLS_SERVER}")"
     case "${value,,}" in
     "" | auto)
+      if [ "${value}" = "" ]; then
+        printf '%s' "${DEFAULT_TLS_SERVER}"
+        return 0
+      fi
       print_info "正在检测 TLS SNI（TLS 1.3 + HTTP/2）..." >&2
       if declare -F detect_sni_best >/dev/null 2>&1; then
         detected="$(detect_sni_best 2>/dev/null || true)"
