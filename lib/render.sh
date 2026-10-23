@@ -284,7 +284,7 @@ node_meta_array() {
 
 render_inbound_for_tag() {
   local tag="$1"
-  local protocol name port uuid password cert_file key_file ws_path reality_server
+  local protocol name port uuid password cert_file key_file ws_path reality_server tls_server
   local up_mbps down_mbps private_key short_id username
 
   # 单次 jq 批量取出 nodes+secrets 全部字段，替代逐字段 node_value/secret_value（每节点省多次 jq 启动）
@@ -297,6 +297,7 @@ render_inbound_for_tag() {
   private_key="${NODE_META[5]}"
   short_id="${NODE_META[7]}"
   reality_server="${NODE_META[8]}"
+  tls_server="${NODE_META[9]}"
   ws_path="${NODE_META[12]}"
   cert_file="${NODE_META[17]}"
   key_file="${NODE_META[18]}"
