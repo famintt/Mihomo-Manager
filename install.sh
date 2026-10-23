@@ -47,11 +47,11 @@ umask 077
 
 REPO_OWNER="plitoy"
 REPO_NAME="Mihomo-Manager"
-PROJECT_VERSION="v1.1.0"
-PACKAGE_NAME="mihomo-manager-v1.1.0.tar.gz"
+PROJECT_VERSION="v1.2.0"
+PACKAGE_NAME="mihomo-manager-v1.2.0.tar.gz"
 # 发布流程：scripts/build-release-bundle.sh 构建可复现 bundle，其 SHA256 与此处一致
 # （占位值：构建 release bundle 后由 sha256sum 回填）
-PACKAGE_SHA256="be4ada8628b2c4955d417d7cf9a4d1274a8206e01050085c81182ad0c18d2f4c"
+PACKAGE_SHA256="147381c3086213f6344b4502e475270df858114175c0104286feed7033e83a14"
 PACKAGE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${PROJECT_VERSION}/${PACKAGE_NAME}"
 
 INSTALL_BIN="/usr/local/bin/mm"
