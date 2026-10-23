@@ -9,11 +9,11 @@ prompt_reality_sni() {
     value="$(prompt_with_default "Reality 域名（留空/auto 自动检测）" "auto")"
     case "${value,,}" in
     "" | auto)
-      print_info "正在检测 Reality SNI（TLS 1.3 + HTTP/2）..."
+      print_info "正在检测 Reality SNI（TLS 1.3 + HTTP/2）..." >&2
       if declare -F detect_sni_best >/dev/null 2>&1; then
         detected="$(detect_sni_best 2>/dev/null || true)"
         if [ -n "${detected}" ]; then
-          print_ok "自动选择：${detected}"
+          print_ok "自动选择：${detected}" >&2
           printf '%s' "${detected}"
           return 0
         fi
@@ -28,6 +28,36 @@ prompt_reality_sni() {
         return 0
       fi
       print_warn "域名格式无效：${value}"
+      ;;
+    esac
+  done
+}
+
+prompt_tls_sni() {
+  local value detected
+  while true; do
+    value="$(prompt_with_default "SNI 域名（留空/auto 自动检测；自定义证书必须填写证书域名）" "auto")"
+    case "${value,,}" in
+    "" | auto)
+      print_info "正在检测 TLS SNI（TLS 1.3 + HTTP/2）..." >&2
+      if declare -F detect_sni_best >/dev/null 2>&1; then
+        detected="$(detect_sni_best 2>/dev/null || true)"
+        if [ -n "${detected}" ]; then
+          print_ok "自动选择：${detected}" >&2
+          printf '%s' "${detected}"
+          return 0
+        fi
+      fi
+      print_warn "自动检测失败，回退 ${DEFAULT_TLS_SERVER}；请稍后手动指定。" >&2
+      printf '%s' "${DEFAULT_TLS_SERVER}"
+      return 0
+      ;;
+    *)
+      if is_safe_domain "${value}"; then
+        printf '%s' "${value}"
+        return 0
+      fi
+      print_warn "域名格式无效：${value}" >&2
       ;;
     esac
   done
@@ -143,7 +173,7 @@ add_anytls() {
   name="$(prompt_with_default "节点名称" "AnyTLS")"
   password="$(prompt_optional_value "密码（留空自动生成）")"
   password="${password:-$(generate_hex 8)}"
-  tls_server="$(prompt_safe_domain "SNI 域名" "${DEFAULT_TLS_SERVER}")"
+  tls_server="$(prompt_tls_sni)"
   cert_bundle="$(prompt_certificate_bundle "$tag" "$tls_server")"
   cert_mode="${cert_bundle%%|*}"
   cert_file="${cert_bundle#*|}"
@@ -254,7 +284,7 @@ add_tuic_v5() {
   uuid="${uuid:-$(generate_uuid)}"
   password="$(prompt_optional_value "密码（留空自动生成）")"
   password="${password:-$uuid}"
-  tls_server="$(prompt_safe_domain "SNI 域名" "${DEFAULT_TLS_SERVER}")"
+  tls_server="$(prompt_tls_sni)"
   cert_bundle="$(prompt_certificate_bundle "$tag" "$tls_server")"
   cert_mode="${cert_bundle%%|*}"
   cert_file="${cert_bundle#*|}"
@@ -301,7 +331,7 @@ add_hy2() {
   name="$(prompt_with_default "节点名称" "Hysteria2")"
   password="$(prompt_optional_value "密码（留空自动生成）")"
   password="${password:-$(generate_hex 8)}"
-  tls_server="$(prompt_safe_domain "SNI 域名" "${DEFAULT_TLS_SERVER}")"
+  tls_server="$(prompt_tls_sni)"
   # L3：带宽须为正整数（留空=默认 200，0=不限速），非数字/负数直接拒收重输；
   # 非数字会被 jq --argjson 当成非法 JSON 中断，必须在此拦截。
   up_mbps="$(prompt_optional_value "上行带宽 Mbps（留空=默认 200，0=不限速）")"

@@ -24,6 +24,32 @@ resolve_short_ids() {
   printf '%s' "${out}"
 }
 
+tls_sni_auto() {
+  local key="$1" fallback="$2" raw mode
+  raw="$(env_var "${key}")"
+  mode="$(env_var "cert")"
+  mode="${mode:-self}"
+  case "${raw,,}" in
+  "" | auto)
+    if [ "${mode}" = "custom" ]; then
+      print_warn "${key}=auto 不能用于自定义证书，回退 ${fallback}；请填写证书域名。"
+      printf '%s' "${fallback}"
+      return 0
+    fi
+    if [ -n "${TLS_SNI_AUTO_CACHE:-}" ]; then
+      printf '%s' "${TLS_SNI_AUTO_CACHE}"
+      return 0
+    fi
+    print_info "正在检测 TLS SNI（TLS 1.3 + HTTP/2，自签证书）..." >&2
+    TLS_SNI_AUTO_CACHE="$(detect_sni_best 2>/dev/null || printf '%s' "${fallback}")"
+    printf '%s' "${TLS_SNI_AUTO_CACHE}"
+    ;;
+  *)
+    env_domain_or_default "${key}" "${fallback}"
+    ;;
+  esac
+}
+
 auto_cert_bundle() {
   local tag="$1"
   local domain="$2"
@@ -452,9 +478,9 @@ auto_install() {
   else
     ENV_VL_SNI="$(env_domain_or_default "vl_sni" "${DEFAULT_REALITY_SERVER}")"
   fi
-  ENV_TU_SNI="$(env_domain_or_default "tu_sni" "${DEFAULT_TLS_SERVER}")"
-  ENV_ANY_SNI="$(env_domain_or_default "any_sni" "${DEFAULT_TLS_SERVER}")"
-  ENV_HY_SNI="$(env_domain_or_default "hy_sni" "${DEFAULT_TLS_SERVER}")"
+  ENV_TU_SNI="$(tls_sni_auto "tu_sni" "${DEFAULT_TLS_SERVER}")"
+  ENV_ANY_SNI="$(tls_sni_auto "any_sni" "${DEFAULT_TLS_SERVER}")"
+  ENV_HY_SNI="$(tls_sni_auto "hy_sni" "${DEFAULT_TLS_SERVER}")"
   ENV_WS_HOST="$(env_domain_or_default "ws_host" "${DEFAULT_TLS_SERVER}")"
   ENV_WS_PATH="$(env_var "ws_path")"
   ENV_WS_MODE="$(env_var "ws_mode")"
