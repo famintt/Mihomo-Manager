@@ -7,7 +7,7 @@ set -eEuo pipefail
 umask 077
 
 PROJECT_NAME="Mihomo 管理器"
-SCRIPT_VERSION="1.0.4"
+SCRIPT_VERSION="1.0.5"
 REPO_OWNER="plitoy"
 REPO_NAME="Mihomo-Manager"
 
@@ -29,7 +29,7 @@ SYSTEMD_WATCHDOG_TIMER_FILE="/etc/systemd/system/${WATCHDOG_TIMER_NAME}"
 OPENRC_SERVICE_FILE="/etc/init.d/${SERVICE_NAME}"
 
 DEFAULT_CDN_DOMAIN="saas.sin.fan"
-DEFAULT_REALITY_SERVER="www.cloudflare.com"
+DEFAULT_REALITY_SERVER="www.bing.com"
 DEFAULT_TLS_SERVER="www.apple.com"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

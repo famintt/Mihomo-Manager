@@ -44,7 +44,6 @@ random_free_port() {
 
 sni_candidates() {
   cat <<'EOF'
-www.cloudflare.com
 www.bing.com
 www.microsoft.com
 www.amazon.com
@@ -80,7 +79,7 @@ cli_sni() {
   if best="$(detect_sni_best)"; then
     print_ok "推荐 SNI：${best}"
   else
-    print_warn "自动检测失败，建议使用 www.cloudflare.com"
+    print_warn "自动检测失败，建议使用 www.bing.com"
     return 1
   fi
 }
@@ -114,7 +113,7 @@ cli_add() {
   fi
   [ -n "${name}" ] || name="${protocol}-${port}"
   if [ "${sni}" = "auto" ]; then
-    sni="$(detect_sni_best || printf 'www.cloudflare.com')"
+    sni="$(detect_sni_best || printf 'www.bing.com')"
   fi
   export name
   [ -n "${uuid}" ] && export uuid

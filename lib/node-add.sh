@@ -3,6 +3,36 @@ set -eEuo pipefail
 
 umask 077
 
+prompt_reality_sni() {
+  local value detected
+  while true; do
+    value="$(prompt_with_default "Reality 域名（留空/auto 自动检测）" "auto")"
+    case "${value,,}" in
+    "" | auto)
+      print_info "正在检测 Reality SNI（TLS 1.3 + HTTP/2）..."
+      if declare -F detect_sni_best >/dev/null 2>&1; then
+        detected="$(detect_sni_best 2>/dev/null || true)"
+        if [ -n "${detected}" ]; then
+          print_ok "自动选择：${detected}"
+          printf '%s' "${detected}"
+          return 0
+        fi
+      fi
+      print_warn "自动检测失败，回退 ${DEFAULT_REALITY_SERVER}；建议稍后运行 sbm sni 手动指定。"
+      printf '%s' "${DEFAULT_REALITY_SERVER}"
+      return 0
+      ;;
+    *)
+      if is_safe_domain "${value}"; then
+        printf '%s' "${value}"
+        return 0
+      fi
+      print_warn "域名格式无效：${value}"
+      ;;
+    esac
+  done
+}
+
 add_vless_reality() {
   local tag port name uuid reality_server key_output private_key public_key short_id node_json secret_json
   ensure_singbox_ready
@@ -11,7 +41,7 @@ add_vless_reality() {
   name="$(prompt_with_default "节点名称" "VLESS-Reality")"
   uuid="$(prompt_optional_value "UUID（留空自动生成）")"
   uuid="${uuid:-$(generate_uuid)}"
-  reality_server="$(prompt_safe_domain "Reality 域名" "${DEFAULT_REALITY_SERVER}")"
+  reality_server="$(prompt_reality_sni)"
 
   key_output="$("${MIHOMO_BIN}" generate reality-keypair)"
   private_key="$(printf '%s\n' "$key_output" | sed -n 's/^PrivateKey:[[:space:]]*//p' | head -n 1)"

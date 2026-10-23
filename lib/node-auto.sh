@@ -446,7 +446,12 @@ auto_install() {
   ENV_UUID="$(env_var "uuid")"
   ENV_PASSWD="$(env_var "passwd")"
   # 域名类环境变量经白名单校验，非法值回退内置默认
-  ENV_VL_SNI="$(env_domain_or_default "vl_sni" "${DEFAULT_REALITY_SERVER}")"
+  ENV_VL_SNI_RAW="$(env_var "vl_sni")"
+  if [ -z "${ENV_VL_SNI_RAW}" ] || [ "${ENV_VL_SNI_RAW,,}" = "auto" ]; then
+    ENV_VL_SNI="$(detect_sni_best 2>/dev/null || printf '%s' "${DEFAULT_REALITY_SERVER}")"
+  else
+    ENV_VL_SNI="$(env_domain_or_default "vl_sni" "${DEFAULT_REALITY_SERVER}")"
+  fi
   ENV_TU_SNI="$(env_domain_or_default "tu_sni" "${DEFAULT_TLS_SERVER}")"
   ENV_ANY_SNI="$(env_domain_or_default "any_sni" "${DEFAULT_TLS_SERVER}")"
   ENV_HY_SNI="$(env_domain_or_default "hy_sni" "${DEFAULT_TLS_SERVER}")"
