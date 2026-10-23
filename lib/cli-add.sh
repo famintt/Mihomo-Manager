@@ -47,8 +47,6 @@ sni_candidates() {
 www.bing.com
 www.microsoft.com
 www.amazon.com
-www.github.com
-www.wikipedia.org
 www.salesforce.com
 www.nvidia.com
 www.adobe.com
