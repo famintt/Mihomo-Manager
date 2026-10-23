@@ -7,7 +7,7 @@
 ## 快速安装
 
 ```bash
-bash <(curl -fsSL https://github.com/plitoy/Mihomo-Manager/releases/latest/download/install.sh)
+bash <(curl -fsSL https://github.com/famintt/mm/releases/latest/download/install.sh)
 mm          # 打开交互菜单
 ```
 
@@ -16,7 +16,7 @@ mm          # 打开交互菜单
 端口变量启用对应协议，其余可选；`rep` 清空重建（适合首次/重置），`ins` 保留已有节点追加：
 
 ```bash
-vlrt=2083 hypt=2082 name='HK' bash <(curl -fsSL https://github.com/plitoy/Mihomo-Manager/releases/latest/download/install.sh)
+vlrt=2083 hypt=2082 name='HK' bash <(curl -fsSL https://github.com/famintt/mm/releases/latest/download/install.sh)
 vlrt=2083 hypt=2082 name='HK' mm rep      # 已安装时
 ```
 
@@ -49,10 +49,10 @@ vlrt=2083 hypt=2082 name='HK' mm rep      # 已安装时
 | `net_tune_region` | 自动优化档位：`asia`（保守）或 `overseas`（大缓冲），未设时按实测延迟自动推断 | 按延迟自动 |
 | `net_tune_bandwidth_mbps` | 显式指定带宽（Mbps），跳过自动测速直接按档位优化 | 自动测速 |
 | `NET_TUNE_SKIP_SPEEDTEST=1` | 跳过自动测速（缺少 speedtest 或网络受限时回退 1000Mbps 档位） | 未设置 |
-| `sub` | `sub=1` 启用订阅生成；配合 `sub_mode=worker` 上报到 singbox-sub-worker | 关闭 |
+| `sub` | `sub=1` 启用订阅生成；配合 `sub_mode=worker` 上报到 sub-worker | 关闭 |
 | `sub_mode` | 订阅模式：`worker`（固定 Worker，推荐）或 `temp`（临时隧道，兼容旧用法） | `temp` |
-| `sub_domain` | singbox-sub-worker 域名，如 `https://sbsub.example.com` | 空 |
-| `sub_token` | singbox-sub-worker 的 `TOKEN`，上报和读取共用 | 空 |
+| `sub_domain` | sub-worker 域名，如 `https://sbsub.example.com` | 空 |
+| `sub_token` | sub-worker 的 `TOKEN`，上报和读取共用 | 空 |
 | `server_ip` | 分享链接使用的服务器 IP；默认自动探测 | 自动 |
 | `direct_host` | 直连协议链接显示的域名，优先于 server_ip/public_ip | 空 |
 | `reality_private` / `reality_public` | 固定 Reality 密钥对（必须成对提供） | 自动生成 |
@@ -71,11 +71,11 @@ v1.2.4 起 WS-TLS 的 CDN 中转采用 **Cloudflare 证书方案**：源站只�
 
 ```bash
 # 示例：CDN 中转，Full 模式（自签证书，零额外准备）
-wspt=443 cdn_host=你的优选域名 cdn_port=443 ws_cdn_sni=ws.example.com name='HK' bash <(curl -fsSL https://github.com/plitoy/Mihomo-Manager/releases/latest/download/install.sh)
+wspt=443 cdn_host=你的优选域名 cdn_port=443 ws_cdn_sni=ws.example.com name='HK' bash <(curl -fsSL https://github.com/famintt/mm/releases/latest/download/install.sh)
 
 # 示例：CDN 中转，Full(Strict)（Cloudflare Origin CA 证书，PEM 内容 base64 后直接传，界面自动处理）
 # cert_b64 与 key_b64 用界面生成器粘贴证书/私钥内容即可，无需手写 base64
-wspt=443 cdn_host=你的优选域名 ws_cdn_sni=ws.example.com cert=custom cert_b64=... key_b64=... name='HK' bash <(curl -fsSL https://github.com/plitoy/Mihomo-Manager/releases/latest/download/install.sh)
+wspt=443 cdn_host=你的优选域名 ws_cdn_sni=ws.example.com cert=custom cert_b64=... key_b64=... name='HK' bash <(curl -fsSL https://github.com/famintt/mm/releases/latest/download/install.sh)
 ```
 
 > 兼容性：v1.2.3 遗留的 `ws_cdn_origin_port`（明文 HTTP 回源 inbound）已废弃，升级后源站自动只保留 TLS inbound；已部署的 Cloudflare SSL 模式请从 **Flexible** 改为 Full/Full(Strict)，否则回源到 80 将无法工作。
@@ -98,14 +98,14 @@ mm un        卸载
 
 ## 订阅设置（v1.2.0）
 
-推荐使用固定 Worker 订阅：管理器生成全部节点链接的 base64，上报到 [singbox-sub-worker](https://github.com/plitoy/singbox-sub-worker)，客户端使用固定域名；服务器重启后订阅 URL 不变。
+推荐使用固定 Worker 订阅：管理器生成全部节点链接的 base64，上报到 [sub-worker](https://github.com/famintt/sub-worker)，客户端使用固定域名；服务器重启后订阅 URL 不变。
 
 ```bash
 sub=1 \
 sub_mode=worker \
 sub_domain='https://sbsub.example.com' \
-sub_token='<singbox-sub-worker 的 TOKEN>' \
-bash <(curl -fsSL https://github.com/plitoy/Mihomo-Manager/releases/latest/download/install.sh) rep
+sub_token='<sub-worker 的 TOKEN>' \
+bash <(curl -fsSL https://github.com/famintt/mm/releases/latest/download/install.sh) rep
 ```
 
 - `sub_domain` 填 Worker 的自定义域名或 `*.workers.dev` 地址；
@@ -129,7 +129,7 @@ https://sbsub.example.com/sub/<machine>/<TOKEN>
 
 ```bash
 # 首次安装（配合网页生成器，端口即 mtpt；伪装域、密钥、模式全部随机）
-mtpt=20086 bash <(curl -fsSL https://github.com/plitoy/Mihomo-Manager/releases/latest/download/install.sh)
+mtpt=20086 bash <(curl -fsSL https://github.com/famintt/mm/releases/latest/download/install.sh)
 
 # 已安装时直接管理
 mtpt=20086 mtp            # 安装/更新（改端口自动重装）

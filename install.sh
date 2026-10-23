@@ -45,8 +45,8 @@ set -eEuo pipefail
 
 umask 077
 
-REPO_OWNER="plitoy"
-REPO_NAME="Mihomo-Manager"
+REPO_OWNER="famintt"
+REPO_NAME="mm"
 PROJECT_VERSION="v1.2.0"
 PACKAGE_NAME="mihomo-manager-v1.2.0.tar.gz"
 # 发布流程：scripts/build-release-bundle.sh 构建可复现 bundle，其 SHA256 与此处一致

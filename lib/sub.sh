@@ -68,7 +68,7 @@ sub_content_hash() {
   fi
 }
 
-# 上报到 singbox-sub-worker；成功时写入固定订阅链接。
+# 上报到 sub-worker；成功时写入固定订阅链接。
 sub_report() {
   local base token machine file url header_file response_file status hash
   base="$(sub_worker_base)" || {

@@ -194,7 +194,7 @@
     <button id="theme-btn" class="theme-btn" title="切换深色/浅色模式">☀️</button>
     <h1>Mihomo-Manager 🧰 一键SSH命令生成器<span class="ver">__VERSION__</span></h1>
     <p>
-      项目地址：<a href="https://github.com/plitoy/Mihomo-Manager" target="_blank">github.com/plitoy/Mihomo-Manager</a>
+      项目地址：<a href="https://github.com/famintt/mm" target="_blank">github.com/famintt/mm</a>
       　|　其他命令查询：<a href="https://pkg.tbbbk.com/" target="_blank">pkg.tbbbk.com</a>（Linux 应用安装器 · 180+ 应用一键安装命令）
     </p>
   </header>
@@ -526,7 +526,7 @@
       </section>
 
       <section class="card">
-        <h2>⑧ 订阅设置 <span class="tip">可选；使用 singbox-sub-worker 固定订阅</span></h2>
+        <h2>⑧ 订阅设置 <span class="tip">可选；使用 sub-worker 固定订阅</span></h2>
         <div class="row">
           <label>启用订阅 <span class="pill">sub</span></label>
           <div class="ctl">
@@ -544,11 +544,11 @@
         </div>
         <div class="row">
           <label>订阅密钥 <span class="pill">sub_token</span></label>
-          <input type="text" id="sub-token" placeholder="singbox-sub-worker 的 TOKEN（建议 UUID）">
+          <input type="text" id="sub-token" placeholder="sub-worker 的 TOKEN（建议 UUID）">
         </div>
         <p class="note">
           需先部署
-          <a href="https://github.com/plitoy/singbox-sub-worker" target="_blank" rel="noopener">singbox-sub-worker</a>：
+          <a href="https://github.com/famintt/sub-worker" target="_blank" rel="noopener">sub-worker</a>：
           创建 KV 绑定 <code>SUBS</code>，设置 Secret <code>TOKEN</code>，再把 Worker 域名和同一个 TOKEN 填到上面两行。
           两项都填写后才会启用 Worker 订阅；留空则使用原临时订阅模式。
         </p>
@@ -609,7 +609,7 @@
   </div>
 
   <footer>
-    本页面为 <a href="https://github.com/plitoy/Mihomo-Manager" target="_blank">plitoy/Mihomo-Manager</a> 的一键命令生成辅助界面，仅供学习交流，请遵守所在地法律法规。
+    本页面为 <a href="https://github.com/famintt/mm" target="_blank">famintt/mm</a> 的一键命令生成辅助界面，仅供学习交流，请遵守所在地法律法规。
   </footer>
 </div>
 
@@ -619,8 +619,8 @@
   var $id = function (x) { return document.getElementById(x); };
   var val = function (x) { var e = $id(x); return e ? String(e.value).trim() : ''; };
 
-  var RELEASE_BASE = 'https://github.com/plitoy/Mihomo-Manager/releases/latest/download/install.sh';
-  var RAW_BASE = 'https://raw.githubusercontent.com/plitoy/Mihomo-Manager/main/install.sh';
+  var RELEASE_BASE = 'https://github.com/famintt/mm/releases/latest/download/install.sh';
+  var RAW_BASE = 'https://raw.githubusercontent.com/famintt/mm/main/install.sh';
 
   var MM_CMDS = [
     ['mm', '打开交互式主菜单'],
