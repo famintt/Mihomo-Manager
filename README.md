@@ -45,10 +45,7 @@ vlrt=2083 hypt=2082 name='HK' mm rep      # 已安装时
 | `ws_path` | WS 路径 | 随机 |
 | `up_mbps` `down_mbps` | HY2 带宽 | 200 |
 | `socks5_username` `socks5_password` | SOCKS5 账号 | user / 随机 |
-| `net_tune` | 网络内核调优（BBR+fq+缓冲，自动测速优化参数；`0/off/no` 关闭） | 开启 |
-| `net_tune_region` | 自动优化档位：`asia`（保守）或 `overseas`（大缓冲），未设时按实测延迟自动推断 | 按延迟自动 |
-| `net_tune_bandwidth_mbps` | 显式指定带宽（Mbps），跳过自动测速直接按档位优化 | 自动测速 |
-| `NET_TUNE_SKIP_SPEEDTEST=1` | 跳过自动测速（缺少 speedtest 或网络受限时回退 1000Mbps 档位） | 未设置 |
+| `net_tune` | 网络内核调优（BBR + fq + 按内存档位的 TCP 缓冲；`0/off/no` 关闭） | 开启 |
 | `sub` | `sub=1` 启用订阅生成；配合 `sub_mode=worker` 上报到 sub-worker | 关闭 |
 | `sub_mode` | 订阅模式：`worker`（固定 Worker，推荐）或 `temp`（临时隧道，兼容旧用法） | `temp` |
 | `sub_domain` | sub-worker 域名，如 `https://sbsub.example.com` | 空 |
@@ -179,7 +176,7 @@ tests/smoke.sh               冒烟测试
 - 保活：systemd 环境用 service + timer；OpenRC/无 systemd 用 cron + pidfile，cloudflared 异常退出约 1 分钟内自动拉起
 - WS-TLS CDN 证书方案（v1.2.4）：CDN 中转统一单端口（`wspt`=回源端口），Cloudflare SSL 用 Full/Full(Strict) 以 HTTPS 回源；`cert=self` 自签即可支持 Full，`cert=custom` 供 Full(Strict) 用 Cloudflare Origin CA 证书；已废弃 `ws_cdn_origin_port` 明文回源。
 - WS-TLS CDN 证书粘贴式导入（v1.2.5）：`cert=custom` 时界面直接把 PEM 证书/私钥内容粘贴进命令（`cert_b64`/`key_b64`），服务器解码写入托管目录自动加载，无需先上传文件；`cert_path`/`key_path` 文件路径方式保留兼容。
-- 智能网络调优（v1.2.0，吸收 Actions-bbr-v3 思路）：默认启用 `BBR + fq` + 收发缓冲，首次运行时**自动测速**（Ookla speedtest 官方 CLI，自包含安装于管理器目录，可 `NET_TUNE_SKIP_SPEEDTEST=1` 跳过），同时测速并解析**延迟**（v1.2.3），并按带宽档位 + 地区档位（`asia` 保守 / `overseas` 大缓冲，未显式设置时按延迟自动推断）+ **物理内存上限**综合推荐 TCP buffer；交互环境下测速结果会先给用户**确认/覆写**（`NET_TUNE_SKIP_CONFIRM=1` 跳过），确认后结果持久化到 `settings.json`，watchdog 后续轮次直接沿用不再重复测速；补充 `tcp_limit_output_bytes=4MB`、`tcp_slow_start_after_idle=0`；管理菜单新增 **10. BBR+FQ+缓存设置** 可随时重填带宽/延迟并自动重新应用。
+- 网络内核调优（统一标准，默认启用）：`BBR + fq`，**不测速、不推断带宽/地区**；TCP 缓冲按物理内存选择：`<256MB` 用 16MB，`>=256MB` 用 32MB；`tcp_mem` 按 `max=min(RAM/4,128MB)`（下限 16MB）、`low=max/4`、`pressure=max/2` 推导；收发默认 256KB，并补齐 `somaxconn/netdev_max_backlog/tcp_fastopen/tcp_mtu_probing/tcp_tw_reuse/ip_local_port_range/tcp_slow_start_after_idle=0`；不设 `tcp_notsent_lowat`（低核机器会压吞吐）。参数持久化到 `/etc/sysctl.d/99-mihomo-manager-net-tune.conf`，管理菜单 **8. BBR+FQ+统一网络调优** 可随时重应用/查看。
 - 安全：`set -eEuo pipefail`、`umask 077`、secrets/证书/pid 全部 600；分享链接 authority 对 IPv6 正确加方括号（不再先做查询参数编码）；`build_share_link` 局部变量隔离（`fp` 不泄漏到全局）
 - CI：shellcheck / bash -n / shfmt / 冒烟测试 / 可复现 bundle 构建 / 版本与 `worker.js` 一致性门禁
 - 上游版本见 `metadata/upstream.env`

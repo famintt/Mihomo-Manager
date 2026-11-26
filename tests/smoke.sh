@@ -65,7 +65,7 @@ esac
 source "${ROOT_DIR}/mm.sh"
 
 # --- v1.2.5：订阅上报变化检测 / WS 自签 ---
-assert_eq "VERSION 稳定版 1.2.5" "v1.2.5" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
+assert_eq "VERSION 稳定版 1.2.6" "v1.2.6" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
 assert_eval_true "UI WS 证书默认自签" 'grep -q '\''id="ws_cert_mode"'\'' "${ROOT_DIR}/interface/index.html" && grep -q '\''value="self" selected'\'' "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI WS 自定义证书默认隐藏" 'grep -q '\''id="ws-custom-cert" style="display:none"'\'' "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI WS 端口标明源站回源" 'grep -q "源站回源端口（TLS）" "${ROOT_DIR}/interface/index.html"'
@@ -455,7 +455,7 @@ else
   printf 'SKIP (DoH 不可达，fail-open 路径): argo_domain_resolvable 无效域名拒绝
 ' >&2
 fi
-assert_eval_false "download_file_multi 全部源失败返回非零" 'download_file_multi "${TEST_ROOT}/dl.out" "https://mm.invalid/nonexist-a" "https://mm.invalid/nonexist-b"'
+assert_eval_false "download_file_multi 全部源失败返回非零" 'download_file_multi "${TEST_ROOT}/dl.out" "http://127.0.0.1:1/nonexist-a" "http://127.0.0.1:1/nonexist-b"'
 
 # --- CLI 用法输出 ---
 assert_eval_true "print_cli_usage 可执行" 'print_cli_usage | grep -q "用法"'
@@ -645,18 +645,13 @@ assert_eval_true "go_gc=off 启用" '( go_gc=off; go_gc_requested )'
 assert_eval_true "net_tune 默认启用" 'net_tune_requested'
 assert_eval_false "net_tune=0 关闭" '( net_tune=0; net_tune_requested )'
 assert_eval_true "net_tune=1 启用" '( net_tune=1; net_tune_requested )'
-assert_eval_true "TCP buffer 内存上限为 16/32/64 之一" 'case $(get_tcp_buffer_cap_mb) in 16|32|64) true;; *) false;; esac'
-assert_eq "asia 低带宽 buffer=8" "8" "$(calculate_net_tune_buffer_mb 100 asia)"
-assert_eq "asia 1G buffer=16" "16" "$(calculate_net_tune_buffer_mb 1000 asia)"
-assert_eq "asia 2G buffer=24" "24" "$(calculate_net_tune_buffer_mb 2000 asia)"
-assert_eq "asia 5G buffer=28" "28" "$(calculate_net_tune_buffer_mb 5000 asia)"
-assert_eq "asia 千兆以上 buffer=32" "32" "$(calculate_net_tune_buffer_mb 10000 asia)"
-assert_eq "asia 下限边界 999Mbps" "12" "$(calculate_net_tune_buffer_mb 999 asia)"
-assert_eq "overseas 低带宽 buffer=16" "16" "$(calculate_net_tune_buffer_mb 300 overseas)"
-assert_eq "overseas 1G buffer=64" "64" "$(calculate_net_tune_buffer_mb 1000 overseas)"
-assert_eq "overseas 下限边界 999Mbps" "48" "$(calculate_net_tune_buffer_mb 999 overseas)"
-assert_eq "算档位 空带宽回退 1000Mbps" "16" "$(calculate_net_tune_buffer_mb "" asia)"
-assert_eval_true "buffer 受内存上限约束" '( B=$(calculate_net_tune_buffer_mb 10000 overseas); [ "$B" -le "$(get_tcp_buffer_cap_mb)" ] )'
+assert_eq "128MB 机器 TCP 缓冲 16MB" "16" "$(NET_TUNE_MEM_KB=131072; get_tcp_buffer_cap_mb)"
+assert_eq "256MB 机器 TCP 缓冲 32MB" "32" "$(NET_TUNE_MEM_KB=262144; get_tcp_buffer_cap_mb)"
+assert_eq "1GB 机器 TCP 缓冲封顶 32MB" "32" "$(NET_TUNE_MEM_KB=1048576; get_tcp_buffer_cap_mb)"
+assert_eq "统一标准忽略带宽参数" "16" "$(NET_TUNE_MEM_KB=131072; calculate_net_tune_buffer_mb 10000 overseas)"
+assert_eq "tcp_mem 128MB 安全公式" "2048 4096 8192" "$(NET_TUNE_MEM_KB=131072; manager_tcp_mem_pages)"
+assert_eq "tcp_mem 256MB 安全公式" "4096 8192 16384" "$(NET_TUNE_MEM_KB=262144; manager_tcp_mem_pages)"
+assert_eq "tcp_mem 大内存上限封顶 128MB" "8192 16384 32768" "$(NET_TUNE_MEM_KB=1048576; manager_tcp_mem_pages)"
 mkdir -p "${TEST_ROOT}/speedtest"
 cat >"${TEST_ROOT}/speedtest/speedtest" <<'EOF'
 #!/usr/bin/env bash
@@ -741,8 +736,8 @@ _xudp_tag="$(jq -r 'to_entries[] | select(.value.protocol=="vless-xudp") | .key'
 assert_eq "XUDP 协议写入" "vless-xudp" "$(node_value "${_xudp_tag}" protocol)"
 assert_eval_true "XUDP 节点含 Reality 公钥" 'jq -e "to_entries[] | select(.value.protocol==\"vless-xudp\") | .value.public_key | length > 0" "${NODES_FILE}"'
 render_config
-assert_eval_true "XUDP listener 渲染" 'grep -q "name: .*XUDP-Reality" "${CONFIG_FILE}"'
-assert_eval_false "XUDP listener 不带 flow" 'grep -A8 "name: .*XUDP-Reality" "${CONFIG_FILE}" | grep -q "flow:"'
+assert_eval_true "XUDP listener 渲染" 'grep -q "name: .*XUDP" "${CONFIG_FILE}"'
+assert_eval_false "XUDP listener 不带 flow" 'grep -A8 "name: .*XUDP" "${CONFIG_FILE}" | grep -q "flow:"'
 assert_eval_true "XUDP 分享链接含 packetEncoding" "build_share_link '${_xudp_tag}' | grep -q 'security=reality.*packetEncoding=xudp'"
 unset vxpt
 wipe_records
@@ -864,6 +859,8 @@ assert_eq "delall 后无残留证书" "0" "$(find "${CERT_DIR}" -type f | wc -l)
 assert_eq "P2 空节点后探活态为不适用(2)" "2" "$(singbox_probe_status 2>/dev/null && printf '0' || printf '%s' "$?")"
 
 # 清理 stub 进程
+
+
 kill_pid_file "${PID_FILE}" || true
 
 # --- MTProxy 独立脚本（mtp.sh）纯函数验证 ---
@@ -898,6 +895,12 @@ assert_eval_true "mtp_run_args 空模式回退 v4" 'mtp_run_args 20086 eeabcd | 
 
 # 生成的 tg 链接可解码回原文：0xee + secret(16字节) + domain ascii
 assert_eval_true "mtp_tg_secret 可解码回原文" 's="$(mtp_tg_secret "cafebabecafebabecafebabecafebabe" "www.apple.com")"; p="$(printf %s "$s" | sed "s/-/+/g;s/_/\//g")"; while [ $(( ${#p} % 4 )) -ne 0 ]; do p="$p="; done; h="$(printf %s "$p" | base64 -d 2>/dev/null | od -A n -t x1 | tr -d " \n")"; [[ "$h" == "eecafebabecafebabecafebabecafebabe7777772e6170706c652e636f6d" ]]'
+
+# 节点显示名：机器名原样保留，协议名固定大小写，不强制大写机器名。
+assert_eq "命名：小写机器名+Reality" "hk-yt-Reality" "$(ENV_NAME=hk-yt node_display_name Reality)"
+assert_eq "命名：大小写机器名+AnyTLS" "HK-YT-AnyTLS" "$(ENV_NAME=HK-YT node_display_name AnyTLS)"
+assert_eq "命名：TUIC" "TUIC" "$(ENV_NAME= node_display_name TUIC)"
+assert_eq "命名：XUDP" "MiXeD-XUDP" "$(ENV_NAME=MiXeD node_display_name XUDP)"
 
 rm -rf "${TEST_ROOT}"
 

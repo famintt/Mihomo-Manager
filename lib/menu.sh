@@ -81,73 +81,39 @@ pause_menu() {
 }
 
 net_tune_display_values() {
-  local bw rtt region buf cap
-  bw="$(get_setting "net_tune_bandwidth_mbps")"
-  rtt="$(get_setting "net_tune_latency_ms")"
-  region="$(get_setting "net_tune_region")"
-  buf="$(get_setting "net_tune_buffer_mb")"
-  cap="$(get_tcp_buffer_cap_mb)"
-  printf '当前：带宽 %s Mbps | 延迟 %s ms | 档位 %s | TCP缓冲 %s MB（内存上限 %s MB）\n' \
-    "$(hl_num "${bw:-未测}")" "$(hl_num "${rtt:-未测}")" "${region:-未设}" "$(hl_num "${buf:-未算}")" "$(hl_num "${cap}")"
-}
-
-net_tune_apply_manual() {
-  local bandwidth="$1" latency="$2" region buffer_mb buffer_bytes
-  region="$(infer_net_tune_region "${latency}")"
-  buffer_mb="$(calculate_net_tune_buffer_mb "${bandwidth}" "${region}")"
-  set_setting "net_tune_bandwidth_mbps" "${bandwidth}"
-  set_setting "net_tune_latency_ms" "${latency}"
-  set_setting "net_tune_region" "${region}"
-  set_setting "net_tune_buffer_mb" "${buffer_mb}"
-  buffer_bytes=$((buffer_mb * 1024 * 1024))
-  if [ "$(id -u 2>/dev/null || echo 1)" = "0" ] && command_exists sysctl; then
-    apply_sysctls "${buffer_bytes}"
-    apply_sysctls_extra
-  fi
-  print_ok "已应用：带宽 ${COLOR_NUM_HL}${bandwidth}${COLOR_RESET} Mbps，延迟 ${COLOR_NUM_HL}${latency}${COLOR_RESET} ms（${region} 档）→ TCP 缓冲 ${COLOR_NUM_HL}${buffer_mb}${COLOR_RESET}MB。"
+  local buf
+  buf="$(get_tcp_buffer_cap_mb)"
+  printf '当前：TCP 缓冲 %s MB（按内存档位自动选择）；tcp_mem %s\n' \
+    "$(hl_num "${buf}")" "$(manager_tcp_mem_pages)"
 }
 
 net_tune_menu() {
-  local choice bw rtt buf
+  local choice
   while true; do
     print_header
-    echo "BBR+FQ+缓存设置"
+    echo "BBR+FQ+统一网络调优（内存档位，无测速）"
     echo
     net_tune_display_values
     echo
-    echo "1. 自动测速并确认（测速度+延迟，可人工复核）"
-    echo "2. 手动重填带宽与延迟"
-    echo "3. 查看当前生效 sysctl 网络参数"
+    echo "1. 重新应用 BBR+FQ+TCP 缓冲"
+    echo "2. 查看当前生效 sysctl 网络参数"
     echo "0. 返回"
     echo
     read -r -p "请选择: " choice || return 0
     case "${choice}" in
     1)
-      # 清空已持久化结果强制重新测速+确认（apply_network_tune 见持久化值则跳过）
-      set_setting "net_tune_buffer_mb" ""
-      set_setting "net_tune_bandwidth_mbps" ""
-      set_setting "net_tune_latency_ms" ""
       apply_network_tune
       pause_menu
       ;;
     2)
-      bw="$(prompt_positive_integer "带宽 (Mbps)" "1000")"
-      rtt="$(prompt_with_default "延迟 (ms，留空自动推断档位)" "$(get_setting "net_tune_latency_ms")")"
-      rtt="$(normalize_input "${rtt}")"
-      if ! [[ "${rtt}" =~ ^[0-9]+$ ]]; then
-        print_warn "延迟无效（${rtt:-空}），回退按 asia 档。"
-        rtt=""
-      fi
-      net_tune_apply_manual "${bw}" "${rtt}"
-      pause_menu
-      ;;
-    3)
       echo
       echo "------------------ net.core ------------------"
-      sysctl net.core.rmem_max net.core.wmem_max net.core.default_qdisc 2>/dev/null || echo "(无)"
+      sysctl net.core.rmem_max net.core.wmem_max net.core.rmem_default net.core.wmem_default \
+        net.core.default_qdisc net.core.somaxconn net.core.netdev_max_backlog 2>/dev/null || echo "(无)"
       echo "------------------ net.ipv4 ------------------"
       sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_rmem net.ipv4.tcp_wmem \
-        net.ipv4.tcp_limit_output_bytes net.ipv4.tcp_slow_start_after_idle 2>/dev/null || echo "(无)"
+        net.ipv4.tcp_mem net.ipv4.tcp_limit_output_bytes net.ipv4.tcp_slow_start_after_idle \
+        net.ipv4.tcp_fastopen net.ipv4.tcp_mtu_probing 2>/dev/null || echo "(无)"
       echo
       pause_menu
       ;;
@@ -171,7 +137,7 @@ main_menu() {
     echo "5. 重启服务"
     echo "6. 查看状态"
     echo "7. 更新项目文件"
-    echo "8. BBR+FQ+缓存设置"
+    echo "8. BBR+FQ+统一网络调优"
     echo "9. 全局设置"
     echo "10. 卸载"
     echo "0. 退出"
