@@ -912,6 +912,25 @@ assert_eq "sub_worker_base 去尾斜杠" "https://sub.example.com" "$(sub_domain
 assert_eq "sub_machine 合法 slug" "my-node" "$(sub_machine=my-node; sub_machine)"
 assert_eval_false "sub_machine 拒绝非法 slug" 'sub_machine="My Node!" sub_machine'
 
+# Sub-Store 直报（Cloudflare Native / 官方 Sub-Store 共用）
+assert_eq "sub_mode substore" "substore" "$(sub_mode=substore; sub_mode)"
+assert_eq "substore_api 默认 official" "official" "$(unset -v sub_api; substore_api)"
+assert_eq "substore_target 默认 SingBox" "SingBox" "$(unset -v sub_target; substore_target)"
+assert_eval_true "substore_links_file 复用 links.txt" '[ "$(substore_links_file)" = "$(sub_links_file)" ]'
+assert_eval_true "sub_report_dir 是 links.txt 所在目录" '[ "$(sub_report_dir)" = "${BASE_DIR}/sub-private" ]'
+assert_eval_true "sub_merge_lines 保留他机并替换本机" '
+  r="$(mktemp)"; l="$(mktemp)"; o="$(mktemp)";
+  printf "vless://11111111-1111-1111-1111-111111111111@1.1.1.1:443?security=reality&sni=a.com#other-Reality\n" >"$r";
+  printf "vless://11111111-1111-1111-1111-111111111111@2.2.2.2:443?security=reality&sni=a.com#demo-Reality\n" >"$l";
+  sub_merge_lines "$r" "$l" "$o" >"$o.out" && [ "$(wc -l <"$o.out")" -eq 2 ] && grep -q "other-Reality" "$o.out" && grep -q "demo-Reality" "$o.out";
+  rc=$?; rm -f "$r" "$l" "$o" "$o.out"; exit $rc'
+assert_eval_true "sub_remote_content 接受官方 envelope" '
+  f="$(mktemp)"; printf "%s" "{\"status\":\"success\",\"data\":{\"source\":\"local\",\"name\":\"x\",\"type\":\"local\",\"content\":\"vless://a\\n\"}}" >"$f";
+  sub_remote_content "$f" x >/dev/null; rc=$?; rm -f "$f"; exit $rc'
+assert_eval_true "UI 有 Sub-Store 选项" 'grep -q "value=\"substore\"" "${ROOT_DIR}/interface/index.html"'
+assert_eval_true "UI 有 Sub-Store API 选择" 'grep -q "id=\"sub-api\"" "${ROOT_DIR}/interface/index.html"'
+assert_eval_true "worker.js 包含 substore" 'grep -q "substore" "${ROOT_DIR}/interface/worker.js"'
+
 # 重复 ins：端口已被现有节点占用，全部跳过 → added=0 退出码 1（子 shell 中运行以捕获 exit）
 assert_eval_false "重复 ins 端口冲突时拒绝" '( auto_install ins )'
 

@@ -547,15 +547,17 @@
             <select id="sub-mode" class="has-hint">
               <option value="" selected>不启用固定订阅</option>
               <option value="on">启用 Worker 固定订阅</option>
+              <option value="substore">启用 Sub-Store 直报</option>
             </select>
             <span class="hint-inline">选择后填 HTTPS Worker 地址和两种独立凭据</span>
           </div>
         </div>
         <div id="sub-extra" style="display:none">
         <div class="row">
-          <label>订阅域名 <span class="pill">sub_domain</span></label>
-          <input type="text" id="sub-domain" placeholder="如 https://sbsub.example.com 或 https://xxx.workers.dev">
+          <label>订阅域名 / Sub-Store 后端 <span class="pill">sub_domain</span></label>
+          <input type="text" id="sub-domain" placeholder="如 https://sbsub.example.com 或 https://sub.1733.dpdns.org">
         </div>
+        <div id="sub-worker-only">
         <div class="row">
           <label>订阅读取凭据 <span class="pill">sub_read_token</span></label>
           <input type="text" id="sub-read-token" autocomplete="off" placeholder="独立 URL-safe 随机值，至少 22 位">
@@ -564,15 +566,57 @@
           <label>设备上报凭据 <span class="pill">sub_report_token</span></label>
           <input type="text" id="sub-report-token" autocomplete="off" placeholder="与读取凭据不同的随机值，至少 22 位">
         </div>
-        <div class="row">
-          <label>机器 slug <span class="pill">sub_machine</span></label>
-          <input type="text" id="sub-machine" placeholder="可选；小写字母/数字开头，后续可用 _ -">
-        </div>
         <p class="note" id="sub-validation" role="status" aria-live="polite"></p>
         <p class="note">
           需先部署
           <a href="https://github.com/famintt/sub-worker" target="_blank" rel="noopener noreferrer">sub-worker</a>。配置独立的读取与设备上报凭据；管理员凭据只用于 Worker 管理，绝不可填入本表单。旧版共用 TOKEN 的部署不兼容。
         </p>
+        </div>
+        <div class="row">
+          <label>机器 slug <span class="pill">sub_machine</span></label>
+          <input type="text" id="sub-machine" placeholder="可选；小写字母/数字开头，后续可用 _ -">
+        </div>
+        <div id="sub-store-only" style="display:none">
+          <div class="row">
+            <label>API 类型 <span class="pill">sub_api</span></label>
+            <div class="ctl">
+              <select id="sub-api">
+                <option value="cloudflare" selected>Cloudflare Native (/api/sources)</option>
+                <option value="official">官方 Sub-Store (/api/sub)</option>
+              </select>
+            </div>
+          </div>
+          <div class="row">
+            <label>Sub-Store Admin Token <span class="pill">sub_token</span></label>
+            <input type="text" id="sub-token" autocomplete="off" placeholder="Sub-Store Admin Token">
+          </div>
+          <div class="row">
+            <label>共享订阅模式 <span class="pill">sub_shared</span></label>
+            <div class="ctl">
+              <input type="checkbox" id="sub-shared" checked>
+              <span class="hint-inline">所有机器写入同一个共享订阅</span>
+            </div>
+          </div>
+          <div class="row" id="sub-shared-row">
+            <label>共享订阅名 <span class="pill">sub_shared_name</span></label>
+            <input type="text" id="sub-shared-name" value="mm-shared" placeholder="如 mm-shared">
+          </div>
+          <div class="row">
+            <label>组合订阅/分组 <span class="pill">sub_collection</span> <span class="hint-inline">可选</span></label>
+            <input type="text" id="sub-collection" placeholder="Sub-Store 组合订阅名称">
+          </div>
+          <div class="row">
+            <label>上报目标 <span class="pill">sub_target</span></label>
+            <div class="ctl">
+              <select id="sub-target">
+                <option value="SingBox" selected>SingBox</option>
+                <option value="ClashMeta">ClashMeta</option>
+                <option value="JSON">JSON</option>
+              </select>
+            </div>
+          </div>
+          <p class="note">Sub-Store 直报：填写后端根地址和 Admin Token；Cloudflare Native 使用 /api/sources 并自动生成下载链接。上报前会读取远端并合并同订阅的其它机器。</p>
+        </div>
         </div>
       </section>
 
@@ -843,7 +887,8 @@
       }
     }
     // Worker 固定订阅：启用时必须通过完整输入校验，否则不生成可执行命令
-    if (val('sub-mode') === 'on') {
+    var subMode = val('sub-mode');
+    if (subMode === 'on') {
       var subDomain = val('sub-domain');
       var readToken = val('sub-read-token');
       var reportToken = val('sub-report-token');
@@ -858,6 +903,26 @@
       envs.push(['sub_read_token', qv(readToken)]);
       envs.push(['sub_report_token', qv(reportToken)]);
       if (machine) envs.push(['sub_machine', qv(machine)]);
+    } else if (subMode === 'substore') {
+      var storeDomain = val('sub-domain');
+      var storeToken = val('sub-token');
+      if (!storeDomain || !storeToken) return '';
+      envs.push(['sub', "'1'"]);
+      envs.push(['sub_mode', "'substore'"]);
+      envs.push(['sub_domain', qv(storeDomain.replace(/\/$/, ''))]);
+      envs.push(['sub_token', qv(storeToken)]);
+      envs.push(['sub_api', qv(val('sub-api') || 'cloudflare')]);
+      envs.push(['sub_target', qv(val('sub-target') || 'SingBox')]);
+      var storeMachine = val('sub-machine');
+      if (storeMachine) envs.push(['sub_machine', qv(storeMachine)]);
+      var shared = $id('sub-shared') && $id('sub-shared').checked;
+      if (shared) {
+        envs.push(['sub_shared', "'1'"]);
+        var sharedName = val('sub-shared-name');
+        if (sharedName) envs.push(['sub_shared_name', qv(sharedName)]);
+      }
+      var collection = val('sub-collection');
+      if (collection) envs.push(['sub_collection', qv(collection)]);
     } else {
       var subStatusOff = $id('sub-validation');
       if (subStatusOff) subStatusOff.textContent = '';
@@ -940,11 +1005,25 @@
     var box = $id('advanced-net-extra'); if (box) box.style.display = on ? '' : 'none';
   }
   function syncSub() {
-    var on = val('sub-mode') === 'on';
-    ['sub-domain', 'sub-read-token', 'sub-report-token', 'sub-machine'].forEach(function (id) {
+    var mode = val('sub-mode') || '';
+    var on = mode !== '';
+    var worker = mode === 'on';
+    var store = mode === 'substore';
+    ['sub-domain', 'sub-machine'].forEach(function (id) {
       var el = $id(id); if (el) el.disabled = !on;
     });
+    ['sub-read-token', 'sub-report-token'].forEach(function (id) {
+      var el = $id(id); if (el) el.disabled = !worker;
+    });
+    ['sub-token', 'sub-api', 'sub-shared', 'sub-shared-name', 'sub-collection', 'sub-target'].forEach(function (id) {
+      var el = $id(id); if (el) el.disabled = !store;
+    });
     var box = $id('sub-extra'); if (box) box.style.display = on ? '' : 'none';
+    var workerBox = $id('sub-worker-only'); if (workerBox) workerBox.style.display = worker ? '' : 'none';
+    var storeBox = $id('sub-store-only'); if (storeBox) storeBox.style.display = store ? '' : 'none';
+    var shared = $id('sub-shared');
+    var sharedRow = $id('sub-shared-row');
+    if (sharedRow) sharedRow.style.display = shared && shared.checked && store ? '' : 'none';
   }
   function syncAction() {
     var install = val('cmd-form') === 'install';

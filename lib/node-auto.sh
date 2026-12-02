@@ -497,8 +497,8 @@ auto_install() {
   [ -z "${_AUTO_ROLLBACK_DIR:-}" ] || { print_err "已有未提交事务，拒绝嵌套安装。"; return 1; }
   requested_sub_mode="$(env_var "sub_mode")" || return 1
   case "$requested_sub_mode" in
-  "" | temp | worker) ;;
-  *) print_err "sub_mode 仅支持 temp 或 worker。"; return 2 ;;
+  "" | temp | worker | substore) ;;
+  *) print_err "sub_mode 仅支持 temp、worker 或 substore。"; return 2 ;;
   esac
 
   if ! auto_has_node_env; then
@@ -682,7 +682,7 @@ auto_install() {
   local _sub_mode _sub_switch
   _sub_mode="$(env_var "sub_mode")" || { auto_install_abort; return 1; }
   [ -z "$_sub_mode" ] || set_setting sub_mode "$_sub_mode" || { auto_install_abort; return 1; }
-  for _key in sub_domain sub_read_token sub_report_token sub_machine; do
+  for _key in sub_domain sub_read_token sub_report_token sub_machine sub_token sub_api sub_shared sub_shared_name sub_collection sub_target; do
     _val="$(env_var "$_key")" || { auto_install_abort; return 1; }
     [ -z "$_val" ] || set_setting "$_key" "$_val" || { auto_install_abort; return 1; }
   done

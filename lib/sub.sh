@@ -41,8 +41,8 @@ sub_mode() {
   local mode
   if [ "${sub_mode+x}" = x ]; then mode="${sub_mode}"; else mode="$(get_setting sub_mode temp)" || return 1; fi
   case "${mode}" in
-  worker | temp) printf '%s' "${mode}" ;;
-  *) print_err '订阅模式无效：仅允许 temp 或 worker。'; return 1 ;;
+  worker | substore | temp) printf '%s' "${mode}" ;;
+  *) print_err '订阅模式无效：仅允许 temp、worker 或 substore。'; return 1 ;;
   esac
 }
 
@@ -419,9 +419,12 @@ sub_start_impl() {
       [ ! -L "${entry}" ] && [ -f "${entry}" ] && [[ "${entry##*/}" =~ ^[0-9a-f]{32}\.txt$ ]] || return 1
       rm -f -- "${entry}" || return 1
     done
+  elif [ "${mode}" = substore ]; then
+    sub_stop_impl || return 1
   fi
   sub_build_file || return 1
   if [ "${mode}" = worker ]; then sub_report; return $?; fi
+  if [ "${mode}" = substore ]; then sub_report_substore; return $?; fi
   sub_http_start || return 1
   sub_tunnel_start || return 1
   [ ! -s "$(sub_url_file)" ] || print_ok "订阅链接：$(<"$(sub_url_file)")"
@@ -543,6 +546,12 @@ sub_url_impl() {
   local mode url
   mode="$(sub_mode)" || return 1
   if [ "${mode}" = worker ]; then url="$(sub_worker_url)" || return 1; printf '%s\n' "${url}"; return 0; fi
+  if [ "${mode}" = substore ]; then
+    if [ ! -s "$(sub_url_file)" ]; then sub_start_impl >/dev/null || return 1; fi
+    [ -f "$(sub_url_file)" ] && [ ! -L "$(sub_url_file)" ] || return 1
+    cat -- "$(sub_url_file)"
+    return 0
+  fi
   if [ ! -s "$(sub_url_file)" ] || ! sub_tunnel_matches "$(read -r p _ <"$(sub_tunnel_pid_file)" 2>/dev/null; printf '%s' "${p:-}")"; then
     sub_start_impl >/dev/null || return 1
   fi
@@ -561,6 +570,13 @@ sub_status() {
   if [ "${mode}" = worker ]; then
     echo "Worker 域名：$(sub_worker_base 2>/dev/null || echo 未配置)"
     echo "订阅机器：$(sub_machine 2>/dev/null || echo 无效)"
+  elif [ "${mode}" = substore ]; then
+    echo "Sub-Store 后端：$(substore_base 2>/dev/null || echo 未配置)"
+    echo "API 类型：$(substore_api 2>/dev/null || echo official)"
+    echo "订阅机器：$(sub_machine 2>/dev/null || echo 无效)"
+    echo "共享模式：$( [ "$(manager_env_or_setting sub_shared '')" = 1 ] && echo "是 ($(substore_shared_name 2>/dev/null || echo 未配置))" || echo 否 )"
+    echo "组合订阅：$(substore_collection 2>/dev/null || echo 未配置)"
+    echo "上报目标：$(substore_target 2>/dev/null || echo SingBox)"
   else
     echo "HTTP 端口：127.0.0.1:$(sub_local_port)"
     echo "HTTP 进程：$(managed_pid_read "$(sub_http_pid_file)" sub_http_matches "$(sub_local_port)" >/dev/null 2>&1 && echo running || echo stopped)"
@@ -580,6 +596,13 @@ ensure_sub_impl() {
   mode="$(sub_mode)" || return 1
   if [ "${mode}" = worker ]; then sub_start_impl; return $?; fi
   sub_build_file || { print_warn '订阅内容生成失败（可能暂无节点）。'; return 1; }
+  if [ "${mode}" = substore ]; then
+    links_hash="$(sub_content_hash "$(sub_links_file)" 2>/dev/null || true)"
+    if [ ! -s "$(sub_url_file)" ] || [ -z "${links_hash}" ] || [ "${links_hash}" != "$(get_setting "sub_links_hash" "")" ]; then
+      sub_report_substore || return 1
+    fi
+    return 0
+  fi
   sub_http_start || return 1
   sub_tunnel_start
 }

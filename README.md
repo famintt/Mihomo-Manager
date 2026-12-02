@@ -48,6 +48,13 @@ vlrt=2083 hypt=2082 name='HK' mm rep      # 已安装时
 | `net_tune` | 网络内核调优（BBR + fq + 按内存档位的 TCP 缓冲；`0/off/no` 关闭） | 开启 |
 | `sub` | `sub=1` 启用订阅生成；配合 `sub_mode=worker` 上报到 sub-worker | 关闭 |
 | `sub_mode` | 订阅模式：`worker`（固定 Worker，推荐）或 `temp`（临时隧道，兼容旧用法） | `temp` |
+| `sub_api` | Sub-Store API：`official` 或 `cloudflare`（Cloudflare-native） | `official` |
+| `sub_token` | Sub-Store Admin Token；仅 substore 模式使用 | 空 |
+| `sub_target` | Sub-Store 下载目标：`SingBox` / `ClashMeta` / `JSON` | `SingBox` |
+| `sub_machine` | 独立订阅名 / 机器 slug | 自动 |
+| `sub_shared` | `1` 时写入共享订阅 | 关闭 |
+| `sub_shared_name` | 共享订阅名，如 `mm-shared` | 空 |
+| `sub_collection` | Sub-Store 组合订阅名（仅记录/展示，当前不参与上传） | 空 |
 | `sub_domain` | sub-worker 域名，如 `https://sbsub.example.com` | 空 |
 | `sub_read_token` | Worker 订阅读取凭据；URL-safe 随机值，至少 22 位 | 空 |
 | `sub_report_token` | Worker 设备上报凭据；与读取凭据分离，URL-safe 随机值，至少 22 位 | 空 |
@@ -137,6 +144,30 @@ https://sbsub.example.com/sub/<machine>/<READ_TOKEN>
 - Worker 不可达时不会影响 mihomo 节点安装，只打印订阅上报失败警告。
 
 兼容旧的临时隧道模式：不设置 `sub_mode=worker` 时，`sub=1` 仍会在 `127.0.0.1:18080` 启动静态订阅服务并通过第二个临时 cloudflared 暴露；该域名重启会变化，仅适合测试。
+
+### Sub-Store 直报
+
+管理器可把 `sub/links.txt` 明文节点链接直接写入 Sub-Store 的 local 订阅，代替临时隧道或固定 Worker：
+
+```bash
+sub=1 \
+sub_mode=substore \
+sub_domain='https://substore.example.com' \
+sub_token='<Sub-Store Admin Token，可选>' \
+sub_api='cloudflare' \
+sub_machine='my-node' \
+sub_shared=1 \
+sub_shared_name='mm-shared' \
+sub_target='SingBox' \
+bash <(curl -fsSL https://github.com/famintt/Mihomo-Manager/releases/latest/download/install.sh) rep
+```
+
+- `sub_domain` 填 Sub-Store 后端根地址，不要带 `/api` 或 `/download`；
+- `sub_api=official` 使用官方 `/api/sub/:name`；`sub_api=cloudflare` 使用 Cloudflare-native `/api/sources/:name`，下载链接由 `/api/link/source/:name` 生成；
+- `sub_token` 可选，填写后作为 `Authorization: Bearer` 发送；
+- `sub_shared=1` 时所有机器写入同一个共享订阅，名称由 `sub_shared_name` 指定；否则每台机器写自己的 `sub_machine`；
+- 写入前会读取并合并他机行，只替换本机同端点旧行；写入后连续 GET 三次校验，失败不会记录成功状态；
+- 相关命令：`mm sub url`、`mm sub status`、`mm sub stop`。
 
 ## MTProxy（Go mtg，独立脚本）
 
