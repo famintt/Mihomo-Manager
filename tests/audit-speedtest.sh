@@ -145,9 +145,9 @@ set_setting() { printf '%s=%s\n' "$1" "$2" >>"${TMP}/settings"; }
 : >"${CALLS}"
 apply_network_tune || fail 'default isolated tune'
 [ ! -s "${CALLS}" ] || fail 'parameter application invoked speedtest'
-eq 'leading-zero bandwidth parses as decimal' 8 "$(calculate_net_tune_buffer_mb 0000080 asia)"
+eq 'legacy bandwidth and region arguments do not override the memory cap' 64 "$(calculate_net_tune_buffer_mb 0000080 asia)"
 [ -f "${SYSCTL_D_DIR}/99-mihomo-manager-net-tune.conf" ] || fail 'core tuning not persisted'
-[ -f "${SYSCTL_D_DIR}/98-mihomo-manager-net-tune-extra.conf" ] || fail 'extra tuning not persisted'
+[ ! -e "${SYSCTL_D_DIR}/98-mihomo-manager-net-tune-extra.conf" ] || fail 'retired extra tuning unexpectedly persisted'
 ok 'default tuning applies fixed defaults and persists atomically without a probe'
 missing="${TMP}/missing/sysctl.d"
 SYSCTL_D_DIR="${missing}" apply_sysctls 8388608 >"${TMP}/missing.out" 2>"${TMP}/missing.err" || fail 'absent sysctl directory aborted tuning'

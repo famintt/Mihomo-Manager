@@ -239,6 +239,7 @@ print_cli_usage() {
   sub status 查看订阅状态
   delall     删除全部节点（含证书）并重启服务
   restore    从最近一次状态备份恢复节点
+  update [版本] 更新管理器；可指定 vX.Y.Z 或 MM_UPDATE_VERSION
   un         卸载本项目
 
 环境变量一键安装示例（配合网页命令生成器使用）:

@@ -4,19 +4,40 @@ set -eEuo pipefail
 umask 077
 
 download_file() {
-  local url="$1"
-  local out="$2"
-  # curl 失败自动换 wget 再试：弱网/单工具缺失时仍可交付
-  if command_exists curl; then
-    curl -fsSL --retry 3 --connect-timeout 10 "$url" -o "$out" && return 0
-  fi
-  if command_exists wget; then
-    wget -qO "$out" --tries=3 --timeout=30 "$url" && return 0
-  fi
-  if command_exists curl || command_exists wget; then
+  local url="$1" out="$2"
+  local budget="${MM_DOWNLOAD_TIMEOUT:-300}" low_time="${MM_DOWNLOAD_LOW_SPEED_TIME:-30}"
+  local low_limit="${MM_DOWNLOAD_LOW_SPEED_LIMIT:-1024}" started="$SECONDS" remaining status
+  # One source has one wall-clock budget, including retries and curl -> wget fallback.
+  if ! [[ "$budget" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$budget" -gt 86400 ] ||
+     ! [[ "$low_time" =~ ^[1-9][0-9]{0,3}$ ]] || [ "$low_time" -gt 3600 ] ||
+     ! [[ "$low_limit" =~ ^[1-9][0-9]{0,8}$ ]]; then
+    print_err "下载时限/低速阈值必须为范围内的正整数。"
     return 1
   fi
-  fatal "需要安装 curl 或 wget。"
+  if ! command_exists timeout; then
+    print_err "缺少 timeout（coreutils），无法保证下载总时限。"
+    return 1
+  fi
+  if command_exists curl; then
+    if timeout -k 5 "$budget" curl -fsSL --retry 3 --retry-max-time "$budget" \
+      --connect-timeout 10 --max-time "$budget" --speed-time "$low_time" \
+      --speed-limit "$low_limit" "$url" -o "$out"; then return 0
+    else status=$?; fi
+    print_warn "curl 下载失败（退出码 $status），检查剩余预算后尝试 wget。"
+  fi
+  remaining=$((budget - (SECONDS - started)))
+  if [ "$remaining" -le 0 ]; then
+    print_err "下载超过总时限 ${budget}s。"
+    return 1
+  fi
+  if command_exists wget; then
+    if timeout -k 5 "$remaining" wget -qO "$out" --tries=3 --timeout=30 "$url"; then return 0
+    else status=$?; fi
+    print_err "wget 下载失败或超时（退出码 $status）。"
+  else
+    print_err "没有可用的下载工具（需要 curl 或 wget）。"
+  fi
+  return 1
 }
 
 download_file_multi() {
@@ -47,9 +68,11 @@ verify_sha256() {
   local target="$1"
   local expected="$2"
   local actual
-  actual="$(sha256_file "$target")"
+  [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || { print_err "SHA256 预期值格式无效：${target}"; return 1; }
+  actual="$(sha256_file "$target")" || return 1
   if [ "$actual" != "$expected" ]; then
-    fatal "SHA256 校验失败：${target}，预期 ${expected}，实际 ${actual}"
+    print_err "SHA256 校验失败：${target}，预期 ${expected}，实际 ${actual}"
+    return 1
   fi
 }
 

@@ -46,6 +46,9 @@ LOCK_FD="${LOCK_FD:-}"
 LOCK_OWNER_PID="${LOCK_OWNER_PID:-}"
 _AUTO_ROLLBACK_DIR="${_AUTO_ROLLBACK_DIR:-}"
 _AUTO_ROLLBACK_OWNER="${_AUTO_ROLLBACK_OWNER:-}"
+_CORE_TRANSACTION_DIR="${_CORE_TRANSACTION_DIR:-}"
+_CORE_TRANSACTION_OWNER="${_CORE_TRANSACTION_OWNER:-}"
+_CORE_RECOVERY_FAILED_DIR="${_CORE_RECOVERY_FAILED_DIR:-}"
 LOCK_DIR_FALLBACK="${LOCK_FILE}.d"
 PUBLIC_IP_CACHE="${PUBLIC_IP_CACHE:-}"
 HAS_PUBLIC_IPV4=""
@@ -179,6 +182,11 @@ rollback_pending_transaction() {
 handle_common_exit() {
   local exit_code="$1"
   trap - EXIT ERR
+  # Recovery owns the process now; a second signal must not interrupt restoration.
+  trap '' INT TERM
+  if [ -n "${_CORE_TRANSACTION_DIR:-}" ] && [ "${_CORE_TRANSACTION_OWNER:-}" = "${BASHPID}" ]; then
+    if ! declare -F install_core_rollback >/dev/null 2>&1 || ! install_core_rollback; then exit_code=1; fi
+  fi
   if ! rollback_pending_transaction; then
     exit_code=1
   fi

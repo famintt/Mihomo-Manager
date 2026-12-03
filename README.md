@@ -50,7 +50,7 @@ vlrt=2083 hypt=2082 name='HK' mm rep      # 已安装时
 | `sub_mode` | 订阅模式：`worker`（固定 Worker，推荐）或 `temp`（临时隧道，兼容旧用法） | `temp` |
 | `sub_api` | Sub-Store API：`official` 或 `cloudflare`（Cloudflare-native） | `official` |
 | `sub_token` | Sub-Store Admin Token；仅 substore 模式使用 | 空 |
-| `sub_target` | Sub-Store 下载目标：`SingBox` / `ClashMeta` / `JSON` | `SingBox` |
+| `sub_target` | Sub-Store 下载目标：`SingBox` / `ClashMeta` / `JSON` / `auto`（不带 target，按客户端 UA） | `SingBox` |
 | `sub_machine` | 独立订阅名 / 机器 slug | 自动 |
 | `sub_shared` | `1` 时写入共享订阅 | 关闭 |
 | `sub_shared_name` | 共享订阅名，如 `mm-shared` | 空 |
@@ -108,8 +108,11 @@ mm sub url   查看/生成固定订阅链接
 mm sub status 查看订阅服务状态
 mm delall    删除全部节点（含证书，自动快照）
 mm restore   从最近一次快照恢复节点
+mm update [vX.Y.Z] 更新管理器；省略版本时从 Git 标签发现发布版本
 mm un        卸载
 ```
+
+更新可显式指定版本，例如 `mm update v1.3.3`；无人值守时也可设置 `MM_UPDATE_VERSION=v1.3.3`。指定版本不会查询标签，但仍执行版本、完整文件清单、SHA256、归档路径与语法校验。管理器更新不改变 `metadata/upstream.env` 之外的上游版本。
 
 分享链接默认使用 IPv4；菜单「9. 全局设置」可切换 `v4 / v6 / auto`（仅双栈机器需要调整）。
 
@@ -163,7 +166,8 @@ bash <(curl -fsSL https://github.com/famintt/Mihomo-Manager/releases/latest/down
 ```
 
 - `sub_domain` 填 Sub-Store 后端根地址，不要带 `/api` 或 `/download`；
-- `sub_api=official` 使用官方 `/api/sub/:name`；`sub_api=cloudflare` 使用 Cloudflare-native `/api/sources/:name`，下载链接由 `/api/link/source/:name` 生成；
+- `sub_api=official` 使用官方 `/api/sub/:name`（官方生产器名区分大小写，`SingBox` 归一成 `sing-box`，`ClashMeta` → `mihomo`）；`sub_api=cloudflare` 使用 Cloudflare-native `/api/sources/:name`，下载链接由 `/api/link/source/:name` 生成；
+- `sub_target=auto` 时下载链接省略 `?target=`，官方后端按客户端 UA 返回对应格式；
 - `sub_token` 可选，填写后作为 `Authorization: Bearer` 发送；
 - `sub_shared=1` 时所有机器写入同一个共享订阅，名称由 `sub_shared_name` 指定；否则每台机器写自己的 `sub_machine`；
 - 写入前会读取并合并他机行，只替换本机同端点旧行；写入后连续 GET 三次校验，失败不会记录成功状态；
@@ -207,20 +211,20 @@ tests/smoke.sh               冒烟测试
 
 - 稳健性：`rep`/`ins`/`delall` 前自动快照到 `backups/`（保留 10 份，目录含唯一后缀，且一并备份自签证书/私钥），`mm restore` 一键回滚；`rep` 在"清空已有节点后"至"提交前"任一环节失败都会自动恢复到安装前状态；watchdog 每轮自动对账清理孤儿记录；Argo 临时域名经公共 DNS（DoH，A/AAAA 任一可解析即通过）发布确认后才写入节点；Argo Token 经环境变量传递，不出现在进程命令行
 - 进程识别：service/watchdog 的存活判断与清理全部做 PID→预期二进制的身份校验（`/proc` 可用时），PID 被复用不会导致漏重启或误杀；临时 Argo 隧道日志每次启动截断，避免旧进程残留域名被误解析
-- 交付韧性：mihomo 固定版本 + SHA256（官方 → 本仓库镜像多源回退）；cloudflared 固定版本并按架构校验 SHA256，禁止动态查询 latest/API 或运行期降级。
+- 交付韧性：mihomo 固定版本 + SHA256（官方 → 本仓库镜像多源回退）；cloudflared 固定版本并按架构校验 SHA256，禁止动态查询 latest/API 或运行期降级。运行期模块下载每个源默认共用 300 秒总预算（含重试和 curl→wget 回退，强制终止另有最多 5 秒宽限），curl 连续 30 秒低于 1024 字节/秒会中止；可用 `MM_DOWNLOAD_TIMEOUT`（1–86400 秒）、`MM_DOWNLOAD_LOW_SPEED_TIME`（1–3600 秒）、`MM_DOWNLOAD_LOW_SPEED_LIMIT`（1–999999999 字节/秒）覆盖。预算参数必须为不带前导零的正整数，依赖 `timeout`。
 - 低内存：mihomo/cloudflared 按物理内存与 cgroup 上限自动设置 `GOMEMLIMIT` 软上限（防 OOM）；cloudflared 默认 `http2` 模式压内存尖峰；低于 200MB 内存自动提示资源约束
 - 保活：systemd 环境用 service + timer；OpenRC/无 systemd 用 cron + pidfile，cloudflared 异常退出约 1 分钟内自动拉起
 - WS-TLS CDN 证书方案（v1.2.4）：CDN 中转统一单端口（`wspt`=回源端口），Cloudflare SSL 用 Full/Full(Strict) 以 HTTPS 回源；`cert=self` 自签即可支持 Full，`cert=custom` 供 Full(Strict) 用 Cloudflare Origin CA 证书；已废弃 `ws_cdn_origin_port` 明文回源。
 - WS-TLS CDN 证书粘贴式导入（v1.2.5）：`cert=custom` 时界面直接把 PEM 证书/私钥内容粘贴进命令（`cert_b64`/`key_b64`），服务器解码写入托管目录自动加载，无需先上传文件；`cert_path`/`key_path` 文件路径方式保留兼容。
 - 网络内核调优（统一标准，默认启用）：`BBR + fq`，**不测速、不推断带宽/地区**；TCP 缓冲按物理内存选择：`<256MB` 用 16MB，`>=256MB` 用 32MB；`tcp_mem` 按 `max=min(RAM/4,128MB)`（下限 16MB）、`low=max/4`、`pressure=max/2` 推导；收发默认 256KB，并补齐 `somaxconn/netdev_max_backlog/tcp_fastopen/tcp_mtu_probing/tcp_tw_reuse/ip_local_port_range/tcp_slow_start_after_idle=0`；不设 `tcp_notsent_lowat`（低核机器会压吞吐）。参数持久化到 `/etc/sysctl.d/99-mihomo-manager-net-tune.conf`，管理菜单 **8. BBR+FQ+统一网络调优** 可随时重应用/查看；主菜单 **10. 卸载** 会要求确认。
 - 安全：`set -eEuo pipefail`、`umask 077`；管理数据和 PID 文件保持私有，配置与证书仅向专用 Mihomo 账号提供必要只读权限；该账号只能写专用 data 目录。分享链接 authority 对 IPv6 正确加方括号；`build_share_link` 局部变量隔离。
-- CI：Bash 语法、发布入口 ShellCheck、离线发布攻击样例、可复现 bundle 构建、版本/摘要与 `worker.js` 一致性门禁；完整专项和真实核心验收见 [审计整改与验收记录](docs/AUDIT-REMEDIATION.md)。
+- CI：Bash 语法、发布入口 ShellCheck、离线发布攻击样例、可复现 bundle 构建、版本/摘要与 `worker.js` 一致性门禁；完整专项和真实核心验收见 [审计整改与验收记录](docs/AUDIT-REMEDIATION.md)；本轮 B1/B2 修复及恢复边界见 [SBM 升级记录](docs/AUDIT-UPGRADE-20261203.md)。
 - 上游版本见 `metadata/upstream.env`
 
 ## 发布流程
 
 1. 更新代码与 `VERSION`
-2. 在 Linux 上运行 `bash scripts/build-release-bundle.sh --refresh`，再运行 `bash scripts/check-version.sh --tag v1.2.7`（使用本次声明的 tag）。
+2. 在 Linux 上运行 `bash scripts/build-release-bundle.sh --refresh`，再运行 `bash scripts/check-version.sh --tag "$(cat VERSION)"`（使用本次声明的 tag）。
 3. 将 `dist/` 中四个文件一起发布：bundle、`checksums.txt`、`install.sh` 和 `install.sh.sha256`。
 
 ### 可选：二进制镜像源

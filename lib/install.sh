@@ -35,7 +35,7 @@ pkg_install() {
 }
 
 required_commands() {
-  printf '%s\n' curl tar gzip jq openssl awk sed grep find head mktemp install nohup tr hostname kill rm mv chmod cat cp stat readlink sort wc cmp sha256sum git
+  printf '%s\n' curl tar gzip jq openssl awk sed grep find head mktemp install nohup tr hostname kill rm mv chmod cat cp stat readlink sort wc cmp sha256sum git timeout
   if systemd_available; then
     printf '%s\n' systemctl getent setpriv chown
   elif openrc_available; then
@@ -93,17 +93,9 @@ ensure_binary_runs() {
   local label="$2"
   shift 2
 
-  if "$binary" "$@" >/dev/null 2>&1; then
-    return 0
-  fi
-
-  if command_exists apk; then
-    print_info "检测到 Alpine，正在安装 gcompat 兼容层"
-    apk update >/dev/null 2>&1 || true
-    apk add --no-cache gcompat >/dev/null 2>&1
-  fi
-
-  "$binary" "$@" >/dev/null 2>&1 || fatal "${label} 已安装，但当前系统无法运行。"
+  if timeout 20 "$binary" "$@" >/dev/null 2>&1; then return 0; fi
+  print_err "${label} 候选在当前系统无法运行。"
+  return 1
 }
 
 sync_project_assets_from_source() {
@@ -125,7 +117,11 @@ sync_project_assets_from_source() {
     printf '%s  %s\n' "$digest" "$path"
   done <<<"$paths") >"$candidate/MANIFEST.sha256"; then rm -rf -- "$candidate"; return 1; fi
   chmod 0644 "$candidate/MANIFEST.sha256" || { rm -rf -- "$candidate"; return 1; }
-  if ! install_project_candidate "$candidate" "v$SCRIPT_VERSION"; then rm -rf -- "$candidate"; return 1; fi
+  if [ -n "${_CORE_TRANSACTION_DIR:-}" ] && [ "${_CORE_TRANSACTION_OWNER:-}" = "${BASHPID}" ]; then
+    # The outer core transaction owns snapshots, process state and rollback.
+    if ! validate_project_candidate "$candidate" "v$SCRIPT_VERSION" ||
+      ! install_publish_candidate "$candidate" "$_CORE_TRANSACTION_DIR/project"; then rm -rf -- "$candidate"; return 1; fi
+  elif ! install_project_candidate "$candidate" "v$SCRIPT_VERSION"; then rm -rf -- "$candidate"; return 1; fi
   rm -rf -- "$candidate"
 }
 
@@ -215,11 +211,17 @@ install_restore_paths() {
 }
 
 install_atomic_file() {
-  local source="$1" target="$2" mode="$3" tmp
-  mkdir -p "$(dirname "$target")" || return 1
-  tmp="${target}.mm-new.${BASHPID}"
-  [ ! -e "$tmp" ] && [ ! -L "$tmp" ] || return 1
-  if ! install -m "$mode" "$source" "$tmp" || ! mv -f -- "$tmp" "$target"; then rm -f -- "$tmp"; return 1; fi
+  local source="$1" target="$2" mode="$3" tmp parent
+  [ -f "$source" ] && [ ! -L "$source" ] || return 1
+  [ ! -L "$target" ] && { [ ! -e "$target" ] || [ -f "$target" ]; } || return 1
+  parent="$(dirname "$target")"
+  [ ! -L "$parent" ] || return 1
+  mkdir -p "$parent" || return 1
+  tmp="$(mktemp "${target}.mm-new.XXXXXX")" || return 1
+  if [ -n "${_CORE_TRANSACTION_DIR:-}" ] && [ "${_CORE_TRANSACTION_OWNER:-}" = "${BASHPID}" ]; then
+    printf '%s\n' "$tmp" >>"$_CORE_TRANSACTION_DIR/temporary-paths" || { rm -f -- "$tmp"; return 1; }
+  fi
+  if ! install -m "$mode" "$source" "$tmp" || ! mv -fT -- "$tmp" "$target"; then rm -f -- "$tmp"; return 1; fi
 }
 
 install_publish_candidate() {
@@ -421,93 +423,401 @@ install_release_bundle() {
   rm -rf -- "$tmpdir"
   return "$result"
 }
-install_mihomo_core() {
-  local arch asset tmpdir archive expected
-  local -a urls
-  arch="$(detect_arch)" || fatal "暂不支持当前 CPU 架构：$(uname -m)"
-  asset="${MIHOMO_ASSET[$arch]:-}"
-  expected="${MIHOMO_SHA256[$arch]:-}"
-  [ -n "${asset}" ] || fatal "未配置 ${arch} 对应的 mihomo 安装包。"
-  [ -n "${expected}" ] || fatal "未配置 ${arch} 对应的 mihomo 校验值。"
-
-  # 官方源优先，官方源不可达时回退本仓库镜像（SHA256 校验不因换源放松）
+# Candidates are verified before any live binary is replaced. These helpers
+# return errors; the owning transaction (including fatal/signal EXIT) rolls back.
+prepare_mihomo_candidate() {
+  local dir="$1" arch asset expected version output actual safe
   local -a urls=()
-  urls+=("https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/${asset}")
-  [ -n "${MIHOMO_MIRROR_BASE:-}" ] && urls+=("${MIHOMO_MIRROR_BASE}/${asset}")
-
-  tmpdir="$(mktemp -d)"
-  archive="${tmpdir}/${asset}"
-  print_info "正在安装 mihomo ${MIHOMO_VERSION} (${arch})"
-  if ! download_file_multi "${archive}" "${urls[@]}"; then
-    rm -rf "${tmpdir}"
-    fatal "下载 mihomo 失败（已尝试 ${#urls[@]} 个源）。"
+  arch="$(detect_arch)" || { print_err "不支持当前 CPU 架构。"; return 1; }
+  asset="${MIHOMO_ASSET[$arch]:-}"; expected="${MIHOMO_SHA256[$arch]:-}"
+  version="${MIHOMO_VERSION#v}"
+  [[ "$MIHOMO_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+    [ "${MIHOMO_VERSION_PLAIN:-$version}" = "$version" ] &&
+    [[ "$asset" =~ ^[A-Za-z0-9._-]+$ && "$expected" =~ ^[0-9a-f]{64}$ ]] || {
+    print_err 'Mihomo 固定版本、资产或 SHA256 元数据无效。'; return 1;
+  }
+  mkdir -p "$dir" || return 1
+  urls+=("https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/$asset")
+  [ -z "${MIHOMO_MIRROR_BASE:-}" ] || urls+=("$MIHOMO_MIRROR_BASE/$asset")
+  download_file_multi "$dir/mihomo.gz" "${urls[@]}" &&
+    verify_sha256 "$dir/mihomo.gz" "$expected" && gzip -t "$dir/mihomo.gz" &&
+    gzip -dc "$dir/mihomo.gz" >"$dir/mihomo" && [ -s "$dir/mihomo" ] &&
+    chmod 0755 "$dir/mihomo" || { print_err 'Mihomo 候选下载、摘要或解压验证失败。'; return 1; }
+  ensure_binary_runs "$dir/mihomo" Mihomo -v || return 1
+  output="$(timeout 20 "$dir/mihomo" -v 2>/dev/null)" || return 1
+  actual="$(sed -nE 's/^Mihomo Meta v?([0-9]+\.[0-9]+\.[0-9]+)([[:space:]].*)?$/\1/p' <<<"$output")" || return 1
+  [ "$actual" = "$version" ] || { print_err "Mihomo 候选运行版本不等于固定版本 $version。"; return 1; }
+  if [ -e "$CONFIG_FILE" ] || [ -L "$CONFIG_FILE" ]; then
+    [ -f "$CONFIG_FILE" ] && [ ! -L "$CONFIG_FILE" ] || return 1
+    safe="$(mihomo_safe_paths)" || return 1
+    mkdir -p "$dir/check-data" || return 1
+    SAFE_PATHS="$safe" timeout 30 "$dir/mihomo" -d "$dir/check-data" -t -f "$CONFIG_FILE" >/dev/null 2>&1 || {
+      print_err 'Mihomo 候选无法通过已有配置 -t，保留原二进制。'; return 1;
+    }
   fi
-  verify_sha256 "${archive}" "${expected}"
-  gzip -dc "${archive}" > "${tmpdir}/mihomo"
-  [ -s "${tmpdir}/mihomo" ] || fatal "安装包解压后为空（非预期 gzip 资产）。"
-  install -m 0755 "${tmpdir}/mihomo" "${MIHOMO_BIN}"
-  ensure_binary_runs "${MIHOMO_BIN}" "mihomo" -v
-  rm -rf "${tmpdir}"
-  print_ok "mihomo 已安装到 ${MIHOMO_BIN}"
+}
+
+prepare_cloudflared_candidate() {
+  local dir="$1" arch asset expected version output actual
+  local -a urls=()
+  arch="$(detect_arch)" || { print_err '不支持当前 CPU 架构。'; return 1; }
+  asset="${CLOUDFLARED_ASSET[$arch]:-}"; expected="${CLOUDFLARED_SHA256[$arch]:-}"
+  version="${CLOUDFLARED_VERSION:-}"
+  [[ "$version" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ && "$asset" =~ ^[A-Za-z0-9._-]+$ && "$expected" =~ ^[0-9a-f]{64}$ ]] || {
+    print_err 'cloudflared 固定版本、资产或 SHA256 元数据无效。'; return 1;
+  }
+  mkdir -p "$dir" || return 1
+  urls+=("https://github.com/cloudflare/cloudflared/releases/download/$version/$asset")
+  [ -z "${CLOUDFLARED_MIRROR_BASE:-}" ] || urls+=("$CLOUDFLARED_MIRROR_BASE/$asset")
+  download_file_multi "$dir/cloudflared" "${urls[@]}" &&
+    verify_sha256 "$dir/cloudflared" "$expected" && chmod 0755 "$dir/cloudflared" || {
+    print_err 'cloudflared 候选下载或摘要验证失败。'; return 1;
+  }
+  ensure_binary_runs "$dir/cloudflared" cloudflared version || return 1
+  output="$(timeout 20 "$dir/cloudflared" version 2>/dev/null)" || return 1
+  actual="$(sed -nE 's/^cloudflared version ([0-9]{4}\.[0-9]+\.[0-9]+)([[:space:]].*)?$/\1/p' <<<"$output")" || return 1
+  [ "$actual" = "$version" ] || { print_err "cloudflared 候选运行版本不等于固定版本 $version。"; return 1; }
+}
+
+install_mihomo_core() {
+  local dir result=0
+  dir="$(mktemp -d)" || return 1
+  prepare_mihomo_candidate "$dir" && install_atomic_file "$dir/mihomo" "$MIHOMO_BIN" 0755 || result=1
+  rm -rf -- "$dir" || result=1
+  return "$result"
 }
 
 install_cloudflared_bin() {
-  local arch asset tmpfile expected version actual_version
-  local -a urls=()
-  arch="$(detect_arch)" || fatal "暂不支持当前 CPU 架构：$(uname -m)"
-  asset="${CLOUDFLARED_ASSET[$arch]:-}"
-  expected="${CLOUDFLARED_SHA256[$arch]:-}"
-  version="${CLOUDFLARED_VERSION:-}"
-  if [ -z "$asset" ] || [ -z "$version" ]; then fatal "cloudflared 缺少固定版本或资产信息。"; fi
-  [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || fatal "未配置 ${arch} 对应的 cloudflared SHA256，拒绝安装。"
-  urls+=("https://github.com/cloudflare/cloudflared/releases/download/${version}/${asset}")
-  if [ -n "${CLOUDFLARED_MIRROR_BASE:-}" ]; then urls+=("${CLOUDFLARED_MIRROR_BASE}/${asset}"); fi
-  tmpfile="$(mktemp)" || return 1
-  print_info "正在安装 cloudflared ${version} (${arch})"
-  if ! download_file_multi "$tmpfile" "${urls[@]}"; then rm -f -- "$tmpfile"; fatal "下载 cloudflared 失败（已尝试 ${#urls[@]} 个源）。"; fi
-  if ! verify_sha256 "$tmpfile" "$expected"; then rm -f -- "$tmpfile"; return 1; fi
-  chmod 0755 "$tmpfile" || { rm -f -- "$tmpfile"; return 1; }
-  actual_version="$("$tmpfile" version 2>/dev/null | grep -oE '[0-9]{4}[.][0-9]+[.][0-9]+' | head -n 1 || true)"
-  if [ "$actual_version" != "$version" ]; then rm -f -- "$tmpfile"; fatal "cloudflared 运行时版本校验失败：期望 ${version}，实际 ${actual_version:-无法运行}。"; fi
-  if ! install -m 0755 "$tmpfile" "$CLOUDFLARED_BIN"; then rm -f -- "$tmpfile"; return 1; fi
-  rm -f -- "$tmpfile"
-  ensure_binary_runs "$CLOUDFLARED_BIN" "cloudflared" version
-  print_ok "cloudflared 已安装到 ${CLOUDFLARED_BIN}（${version}，SHA256 已校验）"
+  local dir result=0
+  dir="$(mktemp -d)" || return 1
+  prepare_cloudflared_candidate "$dir" && install_atomic_file "$dir/cloudflared" "$CLOUDFLARED_BIN" 0755 || result=1
+  rm -rf -- "$dir" || result=1
+  return "$result"
+}
+
+install_core_value() {
+  awk -F '\t' -v key="$2" '$1 == key {print $2; found++} END {if (found != 1) exit 1}' "$1/runtime.tsv"
+}
+
+install_core_unit_enabled() {
+  local state
+  state="$(systemctl is-enabled "$1" 2>/dev/null)" || true
+  case "$state" in enabled | enabled-runtime | disabled | static | indirect | not-found | generated | transient) printf '%s' "$state" ;;
+    *) if systemctl is-enabled --quiet "$1"; then printf enabled; else printf disabled; fi ;;
+  esac
+}
+
+install_core_snapshot_runtime() {
+  local txn="$1" existing=false active=false backend=direct unit key tags tag identity port enabled
+  [ ! -e "$MIHOMO_BIN" ] && [ ! -e "$CONFIG_FILE" ] && [ ! -e "$SYSTEMD_SERVICE_FILE" ] &&
+    [ ! -e "$OPENRC_SERVICE_FILE" ] || existing=true
+  if systemd_available; then backend=systemd
+  elif openrc_available; then backend=openrc; fi
+  printf 'existing\t%s\nbackend\t%s\n' "$existing" "$backend" >"$txn/runtime.tsv" || return 1
+  if [ "$backend" = systemd ]; then
+    for key in service watchdog-service watchdog-timer; do
+      case "$key" in service) unit="$SERVICE_NAME" ;; watchdog-service) unit="$WATCHDOG_SERVICE_NAME" ;; watchdog-timer) unit="$WATCHDOG_TIMER_NAME" ;; esac
+      active=false
+      if systemctl is-active --quiet "$unit"; then active=true; fi
+      enabled="$(install_core_unit_enabled "$unit")" || return 1
+      printf '%s-active\t%s\n%s-enabled\t%s\n' "$key" "$active" "$key" "$enabled" >>"$txn/runtime.tsv" || return 1
+    done
+  else
+    if [ "$backend" = openrc ]; then
+      if rc-service "$SERVICE_NAME" status >/dev/null 2>&1; then active=true; fi
+    elif [ "$(service_state)" = 运行中 ]; then active=true; fi
+    printf 'service-active\t%s\n' "$active" >>"$txn/runtime.tsv" || return 1
+    if [ "$backend" = openrc ]; then
+      for key in service cron; do
+        if [ "$key" = service ]; then unit="$SERVICE_NAME"; else unit=crond; fi
+        enabled=false; active=false
+        if rc-update show default 2>/dev/null | awk -v unit="$unit" '$1 == unit {found=1} END {exit !found}'; then enabled=true; fi
+        if rc-service "$unit" status >/dev/null 2>&1; then active=true; fi
+        printf '%s-openrc-enabled\t%s\n%s-openrc-active\t%s\n' "$key" "$enabled" "$key" "$active" >>"$txn/runtime.tsv" || return 1
+      done
+    fi
+  fi
+  : >"$txn/argo-active.tsv" || return 1
+  if [ -f "$NODES_FILE" ]; then
+    tags="$(iter_node_tags)" || return 1
+    while IFS= read -r tag; do
+      [ -n "$tag" ] || continue
+      [ "$(node_value "$tag" protocol)" = vless-argo ] || continue
+      if argo_node_running "$tag"; then
+        identity="$(managed_pid_read "$RUNTIME_DIR/$tag.pid" argo_proc_matches "$LOG_DIR/$tag.cloudflared.log" "" "")" || return 1
+        printf '%s\t%s\n' "$tag" "$identity" >>"$txn/argo-active.tsv" || return 1
+      fi
+    done <<<"$tags"
+  fi
+  : >"$txn/sub-http.identity"; : >"$txn/sub-tunnel.identity"
+  if declare -F sub_http_pid_file >/dev/null 2>&1; then
+    port="$(sub_local_port)" || return 1
+    if identity="$(managed_pid_read "$(sub_http_pid_file)" sub_http_matches "$port" 2>/dev/null)"; then printf '%s\n' "$identity" >"$txn/sub-http.identity" || return 1; fi
+    if identity="$(managed_pid_read "$(sub_tunnel_pid_file)" sub_tunnel_matches 2>/dev/null)"; then printf '%s\n' "$identity" >"$txn/sub-tunnel.identity" || return 1; fi
+  fi
+}
+
+install_core_snapshot_assets() {
+  local txn="$1" path i=0
+  local -a paths=("$MIHOMO_BIN" "$CLOUDFLARED_BIN" "${SYSCTL_D_DIR:-/etc/sysctl.d}/99-mihomo-manager-net-tune.conf" "${SYSCTL_D_DIR:-/etc/sysctl.d}/98-mihomo-manager-net-tune-extra.conf")
+  mkdir -p "$txn/assets" || return 1
+  : >"$txn/asset-paths" || return 1
+  for path in "${paths[@]}"; do
+    [ ! -L "$path" ] && { [ ! -e "$path" ] || [ -f "$path" ]; } || { print_err "拒绝覆盖非普通文件或链接：$path"; return 1; }
+    # A tune filename is never ownership proof. Fail before publishing anything.
+    if [ "$i" -ge 2 ] && [ -e "$path" ]; then net_tune_owned_file "$path" || { print_err "调优文件不是项目资产：$path"; return 1; }; fi
+    printf '%s\n' "$path" >>"$txn/asset-paths" || return 1
+    if [ -e "$path" ]; then cp -a -- "$path" "$txn/assets/$i" && touch "$txn/assets/present.$i" || return 1; fi
+    i=$((i+1))
+  done
+}
+
+# Raw-state images stay private; record live ownership/modes separately so that
+# an unprivileged old service can read the restored configuration/certificates.
+install_core_snapshot_metadata() {
+  local txn="$1" key root path relative kind owner group mode
+  : >"$txn/state-metadata.tsv" || return 1
+  for key in base runtime logs nodes secrets config settings certs; do
+    case "$key" in base) root="$BASE_DIR" ;; runtime) root="$RUNTIME_DIR" ;; logs) root="$LOG_DIR" ;; nodes) root="$NODES_FILE" ;; secrets) root="$SECRETS_FILE" ;; config) root="$CONFIG_FILE" ;; settings) root="$SETTING_FILE" ;; certs) root="$CERT_DIR" ;; esac
+    [ ! -L "$root" ] || return 1
+    [ -e "$root" ] || continue
+    while IFS= read -r -d '' path; do
+      [ ! -L "$path" ] || return 1
+      if [ -d "$path" ]; then kind=d; elif [ -f "$path" ]; then kind=f; else return 1; fi
+      relative=.; [ "$path" = "$root" ] || relative="${path#"$root"/}"
+      case "$relative" in *$'\t'* | *$'\n'*) return 1 ;; esac
+      owner="$(stat -c '%u' "$path")" && group="$(stat -c '%g' "$path")" && mode="$(stat -c '%a' "$path")" || return 1
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$key" "$relative" "$owner" "$group" "$mode" "$kind" >>"$txn/state-metadata.tsv" || return 1
+    done < <(if [ "$key" = certs ]; then find "$root" -print0; else printf '%s\0' "$root"; fi)
+  done
+}
+
+install_core_restore_metadata() {
+  local txn="$1" key relative owner group mode kind extra path
+  while IFS=$'\t' read -r key relative owner group mode kind extra; do
+    [[ "$owner" =~ ^[0-9]+$ && "$group" =~ ^[0-9]+$ && "$mode" =~ ^[0-7]{3,4}$ ]] && [ -z "$extra" ] || return 1
+    case "$key" in base) path="$BASE_DIR" ;; runtime) path="$RUNTIME_DIR" ;; logs) path="$LOG_DIR" ;; nodes) path="$NODES_FILE" ;; secrets) path="$SECRETS_FILE" ;; config) path="$CONFIG_FILE" ;; settings) path="$SETTING_FILE" ;; certs) path="$CERT_DIR" ;; *) return 1 ;; esac
+    if [ "$relative" != . ]; then
+      [ "$key" = certs ] || return 1
+      case "$relative" in '' | /* | */../* | ../* | */.. | */./* | ./* | */.) return 1 ;; esac
+      path="$path/$relative"
+    fi
+    [ ! -L "$path" ] && { { [ "$kind" = d ] && [ -d "$path" ]; } || { [ "$kind" = f ] && [ -f "$path" ]; }; } || return 1
+    if [ "$(stat -c '%u:%g' "$path")" != "$owner:$group" ]; then chown "$owner:$group" -- "$path" || return 1; fi
+    chmod "$mode" -- "$path" || return 1
+  done <"$txn/state-metadata.tsv"
+}
+
+install_core_snapshot() {
+  local txn="$1" state buffer_mb
+  mkdir -p "$txn/project" || return 1
+  install_snapshot_paths "$txn/project" && install_core_snapshot_assets "$txn" && install_core_snapshot_runtime "$txn" &&
+    install_core_snapshot_metadata "$txn" || return 1
+  state="$(quarantine_state)" || return 1
+  mv -- "$state" "$txn/state" || return 1
+  if net_tune_requested && command_exists sysctl; then
+    buffer_mb="$(get_tcp_buffer_cap_mb)" || return 1
+    [[ "$buffer_mb" =~ ^[0-9]+$ ]] || return 1
+    mkdir -m 0700 "$txn/sysctl" && net_tune_runtime_snapshot "$txn/sysctl" "$((buffer_mb * 1024 * 1024))" || return 1
+  fi
+  (cd "$txn" && find . -type f ! -path './sysctl/*' ! -name CORE-MANIFEST.sha256 -exec sha256sum {} + >CORE-MANIFEST.sha256) || return 1
+  install_core_verify_snapshot "$txn" && touch "$txn/.ready"
+}
+
+install_core_verify_snapshot() {
+  local txn="$1" links
+  [ -d "$txn" ] && [ ! -L "$txn" ] && [ "$(stat -c '%u' "$txn")" = "$EUID" ] &&
+    [ "$(stat -c '%a' "$txn")" = 700 ] && [ -f "$txn/CORE-MANIFEST.sha256" ] && [ ! -L "$txn/CORE-MANIFEST.sha256" ] || return 1
+  links="$(find "$txn/project" "$txn/assets" "$txn/state" -type l -print -quit)" || return 1
+  [ -z "$links" ] && (cd "$txn" && sha256sum -c CORE-MANIFEST.sha256 >/dev/null) || return 1
+}
+
+install_core_restore_assets() {
+  local txn="$1" path i=0 tmp failed=0
+  while IFS= read -r path; do
+    if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then failed=1; i=$((i+1)); continue; fi
+    if [ -f "$txn/assets/present.$i" ]; then
+      mkdir -p "$(dirname "$path")" || { failed=1; i=$((i+1)); continue; }
+      tmp="$(mktemp "${path}.mm-restore.XXXXXX")" || { failed=1; i=$((i+1)); continue; }
+      if ! cp -a -- "$txn/assets/$i" "$tmp" || ! mv -fT -- "$tmp" "$path"; then rm -f -- "$tmp"; failed=1; fi
+    else rm -f -- "$path" || failed=1; fi
+    i=$((i+1))
+  done <"$txn/asset-paths"
+  return "$failed"
+}
+
+# Existing Argo/subscription processes keep their old executable inode while the
+# file is atomically replaced. Restarting quick tunnels would change their URL.
+install_core_verify_dependents() {
+  local txn="$1" tag expected identity port
+  while IFS="$(printf '\t')" read -r tag expected; do
+    [ -n "$tag" ] || continue
+    identity="$(managed_pid_read "$RUNTIME_DIR/$tag.pid" argo_proc_matches "$LOG_DIR/$tag.cloudflared.log" "" "")" || return 1
+    [ "$identity" = "$expected" ] || return 1
+  done <"$txn/argo-active.tsv"
+  if [ -s "$txn/sub-http.identity" ]; then
+    port="$(sub_local_port)" || return 1
+    identity="$(managed_pid_read "$(sub_http_pid_file)" sub_http_matches "$port")" || return 1
+    [ "$identity" = "$(cat "$txn/sub-http.identity")" ] || return 1
+  fi
+  if [ -s "$txn/sub-tunnel.identity" ]; then
+    identity="$(managed_pid_read "$(sub_tunnel_pid_file)" sub_tunnel_matches)" || return 1
+    [ "$identity" = "$(cat "$txn/sub-tunnel.identity")" ] || return 1
+  fi
+}
+
+install_core_stop_new_dependents() {
+  local txn="$1" file tag failed=0
+  [ -f "$txn/.dependents-started" ] || return 0
+  [ ! -L "$RUNTIME_DIR" ] || return 1
+  for file in "$RUNTIME_DIR"/*.pid; do
+    [ -f "$file" ] && [ ! -L "$file" ] || continue
+    tag="${file##*/}"; tag="${tag%.pid}"
+    [[ "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || continue
+    if awk -F '\t' -v tag="$tag" '$1 == tag {found=1} END {exit !found}' "$txn/argo-active.tsv"; then continue; fi
+    stop_argo_node "$tag" || failed=1
+  done
+  return "$failed"
+}
+
+install_core_restore_unit() {
+  local unit="$1" active="$2" enabled="$3"
+  # Absent old units must remain absent; stopping the new instance happened first.
+  [ "$enabled" != not-found ] || { [ "$active" = false ]; return; }
+  case "$enabled" in
+    enabled) systemctl enable "$unit" >/dev/null 2>&1 || return 1 ;;
+    enabled-runtime) systemctl disable "$unit" >/dev/null 2>&1 && systemctl enable --runtime "$unit" >/dev/null 2>&1 || return 1 ;;
+    disabled | static | indirect | generated | transient) systemctl disable "$unit" >/dev/null 2>&1 || return 1 ;;
+    *) return 1 ;;
+  esac
+  if [ "$active" = true ]; then systemctl start "$unit" >/dev/null 2>&1
+  else systemctl stop "$unit" >/dev/null 2>&1; fi
+}
+
+install_core_restore_runtime() {
+  local txn="$1" rollback="${2:-false}" backend active key unit enabled
+  backend="$(install_core_value "$txn" backend)" || return 1
+  active="$(install_core_value "$txn" service-active)" || return 1
+  if [ "$backend" = systemd ]; then
+    # Use the restored unit directly: start_service would regenerate old bytes.
+    systemctl daemon-reload >/dev/null 2>&1 || return 1
+    for key in service watchdog-service watchdog-timer; do
+      case "$key" in service) unit="$SERVICE_NAME" ;; watchdog-service) unit="$WATCHDOG_SERVICE_NAME" ;; watchdog-timer) unit="$WATCHDOG_TIMER_NAME" ;; esac
+      install_core_restore_unit "$unit" "$(install_core_value "$txn" "$key-active")" "$(install_core_value "$txn" "$key-enabled")" || return 1
+    done
+  elif [ "$backend" = openrc ]; then
+    for key in service cron; do
+      if [ "$key" = service ]; then unit="$SERVICE_NAME"; else unit=crond; fi
+      enabled="$(install_core_value "$txn" "$key-openrc-enabled")" || return 1
+      if [ "$enabled" = true ]; then rc-update add "$unit" default >/dev/null 2>&1 || return 1
+      else rc-update del "$unit" default >/dev/null 2>&1 || return 1; fi
+      if [ "$(install_core_value "$txn" "$key-openrc-active")" = true ]; then rc-service "$unit" start >/dev/null 2>&1 || return 1
+      elif [ "$key" = service ] && [ ! -f "$OPENRC_SERVICE_FILE" ]; then :
+      elif [ "$key" = cron ] && [ ! -x /etc/init.d/crond ]; then :
+      else rc-service "$unit" stop >/dev/null 2>&1 || return 1; fi
+    done
+  elif [ "$rollback" = true ] && [ "$active" = true ]; then start_service || return 1
+  fi
+  if command_exists crontab; then
+    if [ -f "$txn/project/had-crontab" ]; then crontab "$txn/project/crontab" || return 1
+    elif crontab -l >/dev/null 2>&1; then crontab -r || return 1; fi
+  fi
+  install_core_verify_dependents "$txn"
+}
+
+install_core_cleanup() {
+  local txn="$1" path
+  install_cleanup_staging "$txn/project" || return 1
+  if [ -f "$txn/temporary-paths" ]; then
+    while IFS= read -r path; do
+      case "$path" in "$MIHOMO_BIN".mm-new.* | "$CLOUDFLARED_BIN".mm-new.* | "$INSTALL_BIN".mm-new.* | "${MTP_BIN:-/usr/local/bin/mtp}".mm-new.* | "$WATCHDOG_TARGET".mm-new.* | "$UPSTREAM_ENV".mm-new.*) [ ! -L "$path" ] && rm -f -- "$path" || return 1 ;; *) return 1 ;; esac
+    done <"$txn/temporary-paths"
+  fi
+  rm -rf -- "$txn/candidates"
+}
+
+install_core_rollback() {
+  local txn="${_CORE_TRANSACTION_DIR:-}" failed=0 old_defer="${MM_DEFER_WATCHDOG_ENABLE-}" int_trap term_trap
+  [ -n "$txn" ] && [ "${_CORE_TRANSACTION_OWNER:-}" = "$BASHPID" ] || return 0
+  int_trap="$(trap -p INT)"; term_trap="$(trap -p TERM)"
+  trap '' INT TERM
+  _CORE_TRANSACTION_DIR=""; _CORE_TRANSACTION_OWNER=""
+  unset NET_TUNE_RUNTIME_SNAPSHOT_DIR
+  export MM_DEFER_WATCHDOG_ENABLE=1
+  if [ -f "$txn/.ready" ]; then
+    print_warn "核心事务未提交，恢复旧资产和启停状态：$txn"
+    install_stop_watchdog || failed=1
+    install_core_stop_new_dependents "$txn" || failed=1
+    if [ -f "$txn/.service-touched" ]; then stop_service || failed=1; fi
+    if [ "$failed" = 0 ] && install_core_verify_snapshot "$txn"; then
+      if [ -d "$txn/sysctl" ]; then net_tune_runtime_restore "$txn/sysctl" || print_warn "网络运行值恢复失败（只读 sysctl），已跳过：$txn/sysctl"; fi
+      install_restore_paths "$txn/project" || failed=1
+      install_core_restore_assets "$txn" || failed=1
+      restore_raw_state "$txn/state" || failed=1
+      install_core_restore_metadata "$txn" || failed=1
+      if [ "$failed" = 0 ]; then install_core_restore_runtime "$txn" true || failed=1; fi
+    else failed=1; fi
+  fi
+  if [ "$failed" = 0 ]; then install_core_cleanup "$txn" || failed=1; fi
+  if [ "$failed" = 0 ]; then
+    printf '%s\n' rolled-back >"$txn/status" || failed=1
+  fi
+  if [ -n "$old_defer" ]; then export MM_DEFER_WATCHDOG_ENABLE="$old_defer"; else unset MM_DEFER_WATCHDOG_ENABLE; fi
+  if [ -n "$int_trap" ]; then eval "$int_trap"; else trap - INT; fi
+  if [ -n "$term_trap" ]; then eval "$term_trap"; else trap - TERM; fi
+  if [ "$failed" != 0 ]; then
+    _CORE_RECOVERY_FAILED_DIR="$txn"
+    print_err "核心恢复未完整完成，拒绝报告成功；私有恢复材料保留：$txn"
+    return 1
+  fi
+}
+
+install_core_apply() {
+  local txn="$1" existing active
+  existing="$(install_core_value "$txn" existing)" || return 1
+  active="$(install_core_value "$txn" service-active)" || return 1
+  init_storage && prepare_mihomo_candidate "$txn/candidates" || return 1
+  if argo_required; then prepare_cloudflared_candidate "$txn/candidates" || return 1; fi
+  install_stop_watchdog || return 1
+  if [ "$active" = true ]; then touch "$txn/.service-touched" && stop_service || return 1; fi
+  sync_project_assets_from_source || return 1
+  install_atomic_file "$txn/candidates/mihomo" "$MIHOMO_BIN" 0755 || return 1
+  if [ -f "$txn/candidates/cloudflared" ]; then install_atomic_file "$txn/candidates/cloudflared" "$CLOUDFLARED_BIN" 0755 || return 1; fi
+  ensure_low_memory_guard && render_config || return 1
+  # 容器/精简内核可能禁止写 sysctl（Oracle NAT 只读）：调优失败只告警，不能回滚核心安装。
+  apply_network_tune || print_warn "网络调优未应用（容器只读 sysctl 或精简内核），已跳过，不影响节点运行。"
+  if systemd_available; then create_systemd_units || return 1
+  elif openrc_available; then create_openrc_units || return 1; fi
+  if [ "$existing" = false ] || [ "$active" = true ]; then
+    touch "$txn/.service-touched" && start_service || return 1
+  fi
+  if [ "$existing" = false ]; then touch "$txn/.dependents-started" && restart_all_argo_nodes || return 1; fi
+  sanitize_permissions || return 1
+  if [ "$existing" = false ]; then ensure_watchdog_enabled || return 1
+  else install_core_restore_runtime "$txn" || return 1; fi
+  install_core_verify_dependents "$txn" && install_core_cleanup "$txn"
 }
 
 install_core() {
-  local acquired=false failed=0 state_snapshot="" service_attempted=false
-  [ -z "${_AUTO_ROLLBACK_DIR:-}" ] || { print_err "存在未提交状态事务，拒绝安装。"; return 1; }
+  local acquired=false txn="" failed=0 old_defer="${MM_DEFER_WATCHDOG_ENABLE-}"
+  [ -z "${_AUTO_ROLLBACK_DIR:-}${_CORE_TRANSACTION_DIR:-}${_CORE_RECOVERY_FAILED_DIR:-}" ] || { print_err '存在未提交或未完整恢复的事务，拒绝安装。'; return 1; }
   ensure_dependencies || return 1
-  if [ "${LOCK_HELD:-false}" != true ] || [ "${LOCK_OWNER_PID:-}" != "${BASHPID}" ]; then acquire_lock || return 1; acquired=true; fi
-  sync_project_assets_from_source || failed=1
-  if [ "$failed" = 0 ]; then init_storage || failed=1; fi
-  # This is a committed prerequisite phase before the caller's candidate-node transaction.
-  if [ "$failed" = 0 ]; then state_snapshot="$(backup_state)" || failed=1; fi
-  if [ "$failed" = 0 ] && [ ! -d "$state_snapshot" ]; then failed=1; fi
-  if [ "$failed" = 0 ]; then install_mihomo_core || failed=1; fi
-  if [ "$failed" = 0 ] && argo_required; then install_cloudflared_bin || failed=1; fi
-  if [ "$failed" = 0 ]; then ensure_low_memory_guard || failed=1; fi
-  if [ "$failed" = 0 ]; then render_config || failed=1; fi
-  if [ "$failed" = 0 ]; then apply_network_tune || failed=1; fi
-  if [ "$failed" = 0 ]; then
-    export MM_DEFER_WATCHDOG_ENABLE=1
-    if systemd_available; then create_systemd_units || failed=1
-    elif openrc_available; then create_openrc_units || failed=1
-    fi
+  if [ "${LOCK_HELD:-false}" != true ] || [ "${LOCK_OWNER_PID:-}" != "$BASHPID" ]; then acquire_lock || return 1; acquired=true; fi
+  if [ -L "$BASE_DIR" ] || [ -L "$BASE_DIR/backups" ]; then [ "$acquired" != true ] || release_lock; return 1; fi
+  mkdir -p "$BASE_DIR/backups" || { [ "$acquired" != true ] || release_lock; return 1; }
+  txn="$(mktemp -d "$BASE_DIR/backups/.core-transaction.XXXXXX")" || { [ "$acquired" != true ] || release_lock; return 1; }
+  chmod 0700 "$txn" || { [ "$acquired" != true ] || release_lock; return 1; }
+  _CORE_TRANSACTION_DIR="$txn"; _CORE_TRANSACTION_OWNER="$BASHPID"
+  export MM_DEFER_WATCHDOG_ENABLE=1
+  if install_core_snapshot "$txn" && install_core_apply "$txn" && printf '%s\n' committed >"$txn/status"; then
+    _CORE_TRANSACTION_DIR=""; _CORE_TRANSACTION_OWNER=""
+    unset NET_TUNE_RUNTIME_SNAPSHOT_DIR
+    print_info "核心旧代恢复材料已保留：$txn"
+  else
+    failed=1
+    install_core_rollback || failed=1
   fi
-  if [ "$failed" = 0 ]; then service_attempted=true; start_service || failed=1; fi
-  if [ "$failed" = 0 ]; then restart_all_argo_nodes || failed=1; fi
-  if [ "$failed" = 0 ]; then sanitize_permissions || failed=1; fi
-  unset MM_DEFER_WATCHDOG_ENABLE
-  if [ "$failed" = 0 ]; then ensure_watchdog_enabled || failed=1; fi
-  if [ "$failed" != 0 ]; then
-    unset MM_DEFER_WATCHDOG_ENABLE
-    install_stop_watchdog || true
-    stop_all_argo_nodes || true
-    if [ "$service_attempted" = true ]; then stop_service || true; fi
-    if [ -n "$state_snapshot" ]; then restore_state_backup "$state_snapshot" || print_err "核心准备失败且状态恢复未完成：$state_snapshot"; fi
-  fi
+  if [ -n "$old_defer" ]; then export MM_DEFER_WATCHDOG_ENABLE="$old_defer"; else unset MM_DEFER_WATCHDOG_ENABLE; fi
   [ "$acquired" != true ] || release_lock
   [ "$failed" = 0 ]
 }
@@ -521,8 +831,8 @@ latest_release_tag() {
 }
 
 update_script() {
-  local latest_tag
-  latest_tag="$(latest_release_tag)" || fatal "无法通过 Git tags 获取版本。"
+  local latest_tag="${1:-${MM_UPDATE_VERSION:-}}"
+  if [ -z "$latest_tag" ]; then latest_tag="$(latest_release_tag)" || fatal "无法通过 Git tags 获取版本。"; fi
   [[ "$latest_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fatal "没有找到有效的语义版本 tag。"
   install_release_bundle "$latest_tag" || fatal "升级失败；旧版本已回滚或保留。"
   print_ok "项目文件已更新到 ${latest_tag}"

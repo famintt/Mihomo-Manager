@@ -908,25 +908,32 @@ assert_eval_true "sub base64 内容与 links.txt 一致" 'c="$(sub_command)"; pr
 assert_eq "sub_mode 默认 temp" "temp" "$(unset -v sub_mode; sub_mode)"
 assert_eq "sub_mode worker" "worker" "$(sub_mode=worker; sub_mode)"
 assert_eq "sub_worker_base 补 https" "https://sub.example.com" "$(sub_domain=sub.example.com; sub_worker_base)"
+# shellcheck disable=SC2034 # sourced helper reads the fixture through Bash dynamic scope
 assert_eq "sub_worker_base 去尾斜杠" "https://sub.example.com" "$(sub_domain=https://sub.example.com/; sub_worker_base)"
+# shellcheck disable=SC2034 # sourced helper reads the fixture through Bash dynamic scope
 assert_eq "sub_machine 合法 slug" "my-node" "$(sub_machine=my-node; sub_machine)"
 assert_eval_false "sub_machine 拒绝非法 slug" 'sub_machine="My Node!" sub_machine'
 
 # Sub-Store 直报（Cloudflare Native / 官方 Sub-Store 共用）
+# shellcheck disable=SC2034 # sourced helper reads the fixture through Bash dynamic scope
 assert_eq "sub_mode substore" "substore" "$(sub_mode=substore; sub_mode)"
 assert_eq "substore_api 默认 official" "official" "$(unset -v sub_api; substore_api)"
 assert_eq "substore_target 默认 SingBox" "SingBox" "$(unset -v sub_target; substore_target)"
+assert_eq "official target 默认 sing-box" "sing-box" "$(unset -v sub_target; substore_official_target)"
+assert_eq "official target SingBox 归一" "sing-box" "$(sub_target=SingBox; substore_official_target)"
+assert_eq "official target ClashMeta 归一" "mihomo" "$(sub_target=ClashMeta; substore_official_target)"
+assert_eq "official target auto 为空" "" "$(sub_target=auto; substore_official_target)"
 assert_eval_true "substore_links_file 复用 links.txt" '[ "$(substore_links_file)" = "$(sub_links_file)" ]'
 assert_eval_true "sub_report_dir 是 links.txt 所在目录" '[ "$(sub_report_dir)" = "${BASE_DIR}/sub-private" ]'
-assert_eval_true "sub_merge_lines 保留他机并替换本机" '
+assert_eval_true "sub_merge_lines 保留他机并替换本机" '(
   r="$(mktemp)"; l="$(mktemp)"; o="$(mktemp)";
   printf "vless://11111111-1111-1111-1111-111111111111@1.1.1.1:443?security=reality&sni=a.com#other-Reality\n" >"$r";
   printf "vless://11111111-1111-1111-1111-111111111111@2.2.2.2:443?security=reality&sni=a.com#demo-Reality\n" >"$l";
   sub_merge_lines "$r" "$l" "$o" >"$o.out" && [ "$(wc -l <"$o.out")" -eq 2 ] && grep -q "other-Reality" "$o.out" && grep -q "demo-Reality" "$o.out";
-  rc=$?; rm -f "$r" "$l" "$o" "$o.out"; exit $rc'
-assert_eval_true "sub_remote_content 接受官方 envelope" '
+  rc=$?; rm -f "$r" "$l" "$o" "$o.out"; exit $rc)'
+assert_eval_true "sub_remote_content 接受官方 envelope" '(
   f="$(mktemp)"; printf "%s" "{\"status\":\"success\",\"data\":{\"source\":\"local\",\"name\":\"x\",\"type\":\"local\",\"content\":\"vless://a\\n\"}}" >"$f";
-  sub_remote_content "$f" x >/dev/null; rc=$?; rm -f "$f"; exit $rc'
+  sub_remote_content "$f" x >/dev/null; rc=$?; rm -f "$f"; exit $rc)'
 assert_eval_true "UI 有 Sub-Store 选项" 'grep -q "value=\"substore\"" "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI 有 Sub-Store API 选择" 'grep -q "id=\"sub-api\"" "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "worker.js 包含 substore" 'grep -q "substore" "${ROOT_DIR}/interface/worker.js"'
@@ -994,7 +1001,7 @@ assert_eval_true "mtp_tg_secret 可解码回原文" 's="$(mtp_tg_secret "cafebab
 # 节点显示名：机器名原样保留，协议名固定大小写，不强制大写机器名。
 assert_eq "命名：小写机器名+Reality" "hk-yt-Reality" "$(ENV_NAME=hk-yt node_display_name Reality)"
 assert_eq "命名：大小写机器名+AnyTLS" "HK-YT-AnyTLS" "$(ENV_NAME=HK-YT node_display_name AnyTLS)"
-assert_eq "命名：TUIC" "TUIC" "$(ENV_NAME= node_display_name TUIC)"
+assert_eq "命名：TUIC" "TUIC" "$(ENV_NAME='' node_display_name TUIC)"
 assert_eq "命名：XUDP" "MiXeD-XUDP" "$(ENV_NAME=MiXeD node_display_name XUDP)"
 
 rm -rf "${TEST_ROOT}"

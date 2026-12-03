@@ -37,8 +37,16 @@ check("留空使用内置加密 DNS" in HTML and "off/none/0/false/disabled" in 
       "DNS description matches default and disable semantics")
 for key in ("sub_read_token", "sub_report_token", "sub_machine"):
     check(key in HTML, f"subscription generator supports {key}")
-check("['sub_token'" not in HTML and 'id="sub-token"' not in HTML,
-      "legacy shared sub_token is never generated")
+subscription_modes = re.search(
+    r"if \(subMode === 'on'\) \{(.*?)\} else if \(subMode === 'substore'\) \{(.*?)\n    \}",
+    HTML, flags=re.S,
+)
+check(subscription_modes is not None and "['sub_token'" not in subscription_modes.group(1),
+      "Worker mode never generates a legacy shared sub_token")
+check(subscription_modes is not None and "['sub_token', qv(storeToken)]" in subscription_modes.group(2)
+      and "['sub_read_token'" not in subscription_modes.group(2)
+      and "['sub_report_token'" not in subscription_modes.group(2),
+      "Sub-Store token stays in its separate command branch")
 check("validateSubConfig(subDomain, readToken, reportToken, machine)" in HTML and
       "readToken === reportToken" in HTML and "parsed.protocol !== 'https:'" in HTML,
       "Worker config validates HTTPS and separate credentials")

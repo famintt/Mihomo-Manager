@@ -88,4 +88,13 @@ RESTORE_CALLED=0
 restore_stack() { RESTORE_CALLED=$((RESTORE_CALLED + 1)); }
 main restore
 assert_eq 1 "$RESTORE_CALLED" 'restore dispatch delegates to restore_stack'
+UPDATE_ARG='unset'
+update_script() { UPDATE_ARG="${1:-}"; }
+main update v1.3.3
+assert_eq v1.3.3 "$UPDATE_ARG" 'update passes explicit version to update_script'
+main update
+assert_eq "" "$UPDATE_ARG" 'default update leaves version discovery to update_script'
+UPDATE_ARG=unchanged
+if main update v1.3.3 extra; then fail 'update accepted extra arguments'; fi
+assert_eq unchanged "$UPDATE_ARG" 'invalid update arity has no update side effects'
 printf '1..%s\n' "$PASS"

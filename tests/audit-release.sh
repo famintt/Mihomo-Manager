@@ -6,6 +6,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEMP="$(mktemp -d)"
 trap 'rm -rf -- "${TEMP}"' EXIT
 . "${ROOT}/install.sh"
+# This hostile-archive fixture deliberately uses a fixed historical version.
+PROJECT_VERSION=v1.3.0
+PACKAGE_NAME=mihomo-manager-v1.3.0.tar.gz
 N=0
 fail_test() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 ok() { N=$((N + 1)); printf 'ok %s - %s\n' "${N}" "$*"; }
@@ -31,9 +34,11 @@ ok 'non-GNU tar remains rejected'
 project="${TEMP}/project"
 mkdir -p "${project}/lib" "${project}/metadata" "${project}/scripts" "${project}/interface"
 cp "${ROOT}/install.sh" "${ROOT}/install.sh.sha256" "${project}/"
+sed -i -E 's/^PROJECT_VERSION=.*/PROJECT_VERSION="v1.3.0"/; s/^PACKAGE_NAME=.*/PACKAGE_NAME="mihomo-manager-v1.3.0.tar.gz"/' "${project}/install.sh"
 cp "${ROOT}/scripts/build-release-bundle.sh" "${ROOT}/scripts/check-version.sh" "${project}/scripts/"
 cp "${ROOT}/interface/index.html" "${ROOT}/interface/build.py" "${ROOT}/interface/worker.js" "${project}/interface/"
 printf 'v1.3.0\n' >"${project}/VERSION"
+python3 "${project}/interface/build.py" >"${TEMP}/fixture-worker.log"
 printf '# Fixture\n' >"${project}/README.md"
 printf '#!/usr/bin/env bash\nSCRIPT_VERSION="1.3.0"\n' >"${project}/mm.sh"
 cp "${project}/mm.sh" "${project}/mtp.sh"

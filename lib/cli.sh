@@ -79,6 +79,11 @@ main() {
     require_root
     restore_stack
     ;;
+  update)
+    require_root
+    [ "$#" -le 2 ] || { print_err "用法: mm update [vX.Y.Z]"; return 1; }
+    update_script "${2:-}"
+    ;;
   un)
     require_root
     if uninstall_project; then
