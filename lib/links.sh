@@ -122,6 +122,16 @@ EOF
     # 指纹参数必须作为 query 输出在 # 之前；fragment 只输出一次，名称仅编码一遍
     printf '#%s' "$(url_encode "$name")"
     ;;
+  snell)
+    # Snell 没有通用分享链接：Surge 用 [Proxy] 行，Mihomo 用 YAML，sing-box 用 JSON。
+    printf '%s = snell, %s, %s, psk=%s, version=%s, reuse=true, tfo=true' \
+      "${name//,/，}" "$host" "$port" "$password" \
+      "$(node_value "$tag" snell_version 2>/dev/null || printf 6)"
+    ;;
+  otter)
+    # otter 只能由 otter-client 导入，链接由节点目录里的邀请信息生成。
+    otter_node_link "$tag" || return 1
+    ;;
   anytls)
     # 批量编码 password + name（一次 jq 子进程，原逐字段 2 fork）
     {

@@ -71,7 +71,7 @@ mkdir -p "${STUB_BIN}"
 cat >"${STUB_BIN}/mihomo" <<'EOF'
 #!/usr/bin/env bash
 case "${1:-}" in
--v) echo "Mihomo Meta v1.19.31 linux amd64 with go1.26.8" ;;
+-v) echo "Mihomo Meta v1.19.34 linux amd64 with go1.26.11" ;;
 -d)
   [ -n "${2:-}" ] && [ "${2:0:1}" = / ] || exit 2
   shift 2
@@ -1007,6 +1007,75 @@ assert_eq "命名：XUDP" "MiXeD-XUDP" "$(ENV_NAME=MiXeD node_display_name XUDP)
 rm -rf "${TEST_ROOT}"
 
 echo
+# --- 卸载前置校验 -----------------------------------------------------------
+assert_eval_true "uninstall_path_guard 接受字面量匹配路径" \
+  'uninstall_path_guard /usr/local/etc/mihomo-manager /usr/local/etc/mihomo-manager'
+assert_eval_false "uninstall_path_guard 拒绝路径漂移" \
+  'uninstall_path_guard /usr/local/etc/mihomo-manager-x /usr/local/etc/mihomo-manager'
+assert_eval_false "uninstall_path_guard 拒绝 .. 组件" \
+  'uninstall_path_guard /usr/local/../etc /usr/local/../etc'
+assert_eval_false "uninstall_path_guard 拒绝根目录" \
+  'uninstall_path_guard / /'
+assert_eval_false "uninstall_no_mounts 拒绝挂载点" \
+  'uninstall_no_mounts /proc'
+assert_eval_true "uninstall_no_mounts 接受普通目录" \
+  'uninstall_no_mounts /usr/local/etc/mihomo-manager'
+assert_eval_false "uninstall_preflight 拒绝被改写的 BASE_DIR" \
+  'BASE_DIR=/tmp/mihomo-manager-drift uninstall_preflight'
+
+OT_DIR="$(mktemp -d)"
+otter_generate_cert "${OT_DIR}" "www.apple.com"
+if [ -s "${OT_DIR}/server.crt" ] && [ -s "${OT_DIR}/server.key" ]; then
+  assert_eq "otter 生成 DER 证书" "ok" "ok"
+else
+  assert_eq "otter 生成 DER 证书" "ok" "missing"
+fi
+otter_write_invitation "${OT_DIR}" "1.2.3.4:24444" "www.apple.com" "token-abc" 1
+OT_LINK="$(otter_link_from_invitation "${OT_DIR}" "www.apple.com")"
+case "${OT_LINK}" in
+otter://*#www.apple.com) assert_eq "otter 链接格式" "ok" "ok" ;;
+*) assert_eq "otter 链接格式" "ok" "bad:${OT_LINK:0:16}" ;;
+esac
+case "${OT_LINK}" in
+*"=+"*) assert_eq "otter 链接使用 base64url 无填充" "ok" "bad" ;;
+*) assert_eq "otter 链接使用 base64url 无填充" "ok" "ok" ;;
+esac
+otter_write_server_toml "${OT_DIR}" "24444" "token-abc" 0
+if grep -q 'listen_tcp = "0.0.0.0:24444"' "${OT_DIR}/server.toml" && grep -q 'enable_quic = false' "${OT_DIR}/server.toml"; then
+  assert_eq "otter server.toml 关闭 QUIC" "ok" "ok"
+else
+  assert_eq "otter server.toml 关闭 QUIC" "ok" "bad"
+fi
+otter_write_server_toml "${OT_DIR}" "24444" "token-abc" 1
+if grep -q 'listen_quic = "0.0.0.0:24444"' "${OT_DIR}/server.toml" && grep -q 'enable_quic = true' "${OT_DIR}/server.toml"; then
+  assert_eq "otter server.toml 开启 QUIC" "ok" "ok"
+else
+  assert_eq "otter server.toml 开启 QUIC" "ok" "bad"
+fi
+rm -rf "${OT_DIR}"
+
+# --- 核心版本与可选依赖（1.3.4 修复：旧内核永不过期 / git 硬依赖） ---
+if declare -F core_version_matches_pin >/dev/null 2>&1; then
+  assert_eq "核心固定版本校验函数存在" "ok" "ok"
+else
+  assert_eq "核心固定版本校验函数存在" "ok" "missing"
+fi
+if grep -q 'ensure_core_before_nodes\|! core_version_matches_pin' "${ROOT_DIR}/lib/node-auto.sh"; then
+  assert_eq "节点事务前检查内核版本" "ok" "ok"
+else
+  assert_eq "节点事务前检查内核版本" "ok" "missing"
+fi
+if awk '/! core_version_matches_pin/{c=NR} /_AUTO_ROLLBACK_DIR=/ {r=NR} END{exit !(c && r && c < r)}' "${ROOT_DIR}/lib/node-auto.sh"; then
+  assert_eq "内核检查位于事务之前" "ok" "ok"
+else
+  assert_eq "内核检查位于事务之前" "ok" "bad"
+fi
+if sed -n '/^required_commands()/,/^}/p' "${ROOT_DIR}/lib/install.sh" | grep -q '\bgit\b'; then
+  assert_eq "git 不是必需依赖" "ok" "hard-dep"
+else
+  assert_eq "git 不是必需依赖" "ok" "ok"
+fi
+
 echo "冒烟测试结果：通过 ${PASS}，失败 ${FAIL}"
 if [ "${FAIL}" -gt 0 ]; then
   exit 1

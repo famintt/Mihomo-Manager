@@ -50,7 +50,8 @@ delete_nodes_transaction() {
   for tag in "${tags[@]}"; do
     cert_file="$(node_value "$tag" certificate_path)" || { abort_node_delete; return 1; }
     key_file="$(node_value "$tag" key_path)" || { abort_node_delete; return 1; }
-    if ! stop_argo_node "$tag" || ! delete_node_records "$tag" ||
+    if ! stop_argo_node "$tag" || ! otter_remove_node "$tag" ||
+      ! delete_node_records "$tag" ||
       ! remove_node_certificates "$tag" "$cert_file" "$key_file"; then
       abort_node_delete
       return 1

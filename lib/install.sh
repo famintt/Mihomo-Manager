@@ -16,8 +16,8 @@ detect_arch() {
 pkg_install() {
   if command_exists apt-get; then
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -y || return 1
-    apt-get install -y "$@"
+    apt-get update -y || apt-get update --fix-missing -y || true
+    apt-get install -y "$@" || apt-get install -y --fix-missing "$@"
   elif command_exists dnf; then
     dnf install -y "$@"
   elif command_exists yum; then
@@ -35,7 +35,7 @@ pkg_install() {
 }
 
 required_commands() {
-  printf '%s\n' curl tar gzip jq openssl awk sed grep find head mktemp install nohup tr hostname kill rm mv chmod cat cp stat readlink sort wc cmp sha256sum git timeout
+  printf '%s\n' curl tar gzip jq openssl awk sed grep find head mktemp install nohup tr hostname kill rm mv chmod cat cp stat readlink sort wc cmp sha256sum timeout
   if systemd_available; then
     printf '%s\n' systemctl getent setpriv chown
   elif openrc_available; then
@@ -68,7 +68,8 @@ ensure_dependencies() {
       packages=(ca-certificates curl tar gzip git jq openssl procps iproute2 util-linux findutils grep sed gawk coreutils)
     fi
 
-    pkg_install "${packages[@]}" || return 1
+    pkg_install "${packages[@]}" || print_warn "依赖安装未完全成功（软件源异常？），继续校验必需命令。"
+    command_exists git || print_warn "未安装 git：仅影响 mm update 的 tag 探测，其余功能正常（可用 MM_UPDATE_VERSION=vX.Y.Z 指定版本）。"
   fi
   verify_runtime_prereqs
 }
@@ -848,11 +849,100 @@ install_restore_systemd_unit_state() {
   fi
 }
 
+# ---- 卸载前置校验 ---------------------------------------------------------
+# 删除前把每个待删路径钉死到字面量预期值，并排除符号链接、非 root 属主、
+# 可写祖先与挂载点。路径被改写、单元被顶替时拒绝卸载，而不是照删。
+uninstall_path_guard() {
+  local path="$1" expected="$2" owner="${3:-root}" part="" component mode
+  [ "$path" = "$expected" ] || return 1
+  case "$path" in /*) ;; *) return 1 ;; esac
+  [ "$path" != / ] || return 1
+  local -a components=()
+  IFS=/ read -r -a components <<<"$path"
+  for component in "${components[@]}"; do
+    [ -n "$component" ] || continue
+    case "$component" in .|..) return 1 ;; esac
+    part="$part/$component"
+    [ ! -L "$part" ] || return 1
+    [ -e "$part" ] || continue
+    [ "$owner" != root ] || [ "$(stat -c %u "$part" 2>/dev/null)" = 0 ] || return 1
+    mode="$(stat -c %a "$part" 2>/dev/null)" || return 1
+    [[ "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
+    # 组/其他可写会让别人替换目标；粘滞位目录（/tmp）不算。
+    if (( (8#$mode & 8#022) != 0 )); then
+      (( (8#$mode & 8#1000) != 0 )) || return 1
+    fi
+  done
+  return 0
+}
+
+# 目标本身或它的子路径是挂载点时拒绝：rm -rf 会把挂载卷内容清空。
+uninstall_no_mounts() {
+  local path="$1" mount rest
+  [ -n "$path" ] || return 1
+  [ -r /proc/self/mountinfo ] || return 0
+  while read -r _ _ _ _ mount rest; do
+    case "$mount" in "$path"|"$path"/*) return 1 ;; esac
+  done </proc/self/mountinfo
+  return 0
+}
+
+# 单元文件存在时必须是 systemd 真正加载的那一份，且没有 drop-in 覆盖。
+uninstall_unit_drift() {
+  local file="$1" name state frag drops
+  [ -e "$file" ] || return 0
+  systemd_available || return 1
+  name="${file##*/}"
+  state="$(systemctl show -p LoadState --value "$name" 2>/dev/null)" || return 1
+  [ "$state" = loaded ] || return 1
+  frag="$(systemctl show -p FragmentPath --value "$name" 2>/dev/null)" || return 1
+  [ "$frag" = "$file" ] || return 1
+  drops="$(systemctl show -p DropInPaths --value "$name" 2>/dev/null)" || return 1
+  [ -z "$drops" ] || return 1
+  return 0
+}
+
+uninstall_preflight() {
+  local entry name expected owner
+  [ "$(id -u 2>/dev/null)" = 0 ] || return 1
+  for name in stat id grep rm; do command -v "$name" >/dev/null 2>&1 || return 1; done
+  [ "$SERVICE_NAME" = 'mihomo-manager' ] || return 1
+  [ "$WATCHDOG_SERVICE_NAME" = 'mihomo-manager-watchdog' ] || return 1
+  [ "$WATCHDOG_TIMER_NAME" = 'mihomo-manager-watchdog.timer' ] || return 1
+  while IFS='|' read -r name expected owner; do
+    [ -n "$name" ] || continue
+    uninstall_path_guard "${!name}" "$expected" "${owner:-root}" || return 1
+  done <<'SBM_UNINSTALL_TABLE'
+BASE_DIR|/usr/local/etc/mihomo-manager|root
+LIB_DIR|/usr/local/lib/mihomo-manager|root
+INSTALL_BIN|/usr/local/bin/mm|root
+MIHOMO_BIN|/usr/local/bin/mihomo|root
+SYSTEMD_SERVICE_FILE|/etc/systemd/system/mihomo-manager.service|root
+SYSTEMD_WATCHDOG_SERVICE_FILE|/etc/systemd/system/mihomo-manager-watchdog.service|root
+SYSTEMD_WATCHDOG_TIMER_FILE|/etc/systemd/system/mihomo-manager-watchdog.timer|root
+OPENRC_SERVICE_FILE|/etc/init.d/mihomo-manager|root
+SBM_UNINSTALL_TABLE
+  [ -d "$BASE_DIR" ] || return 1
+  [ -d "$LIB_DIR" ] || return 1
+  for entry in '/usr/local/etc/mihomo-manager /usr/local/lib/mihomo-manager'; do
+    uninstall_no_mounts "$entry" || return 1
+  done
+  for name in SYSTEMD_SERVICE_FILE SYSTEMD_WATCHDOG_SERVICE_FILE SYSTEMD_WATCHDOG_TIMER_FILE; do
+    uninstall_unit_drift "${!name}" || return 1
+  done
+  return 0
+}
+
 uninstall_project() {
   local tag tags="" acquired=false failed=0 txn="" recovery_failed=0
   local service_active=false service_enabled=false watchdog_service_active=false watchdog_service_enabled=false watchdog_timer_active=false watchdog_timer_enabled=false
   [ -z "${_AUTO_ROLLBACK_DIR:-}" ] || { print_err "存在未提交状态事务，拒绝卸载。"; return 1; }
   if ! confirm_yes "这将卸载 ${PROJECT_NAME}，是否继续？"; then print_info "已取消卸载。"; return 1; fi
+  if ! uninstall_preflight; then
+    print_err "卸载前置校验未通过：安装路径与预期不一致（被改写、被符号链接顶替、落在挂载点上，或服务单元被覆盖）。已拒绝删除，请人工核对后再操作。"
+    return 1
+  fi
+
   if [ "${LOCK_HELD:-false}" != true ] || [ "${LOCK_OWNER_PID:-}" != "${BASHPID}" ]; then acquire_lock || return 1; acquired=true; fi
   # Record runtime state before stopping any component; the stable lock remains held to the end.
   if systemd_available; then

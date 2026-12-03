@@ -363,6 +363,78 @@ auto_add_vless_argo() {
   auto_save_node "$tag" "$node_json" "$secret_json" || return 1
   print_ok "已写入节点：${name} | 本地端口: ${port} | 模式: ${argo_mode}"
 }
+auto_add_snell() {
+  local port="$1"
+  local tag name psk version node_json secret_json
+  tag="$(generate_tag "snell")" || return 1
+  name="$(node_display_name "Snell")" || return 1
+  psk="${ENV_PASSWD:-$(generate_hex 16)}" || return 1
+  version="$(env_var "sn_version")" || return 1
+  case "$version" in
+  5 | 6) ;;
+  *) version=6 ;;
+  esac
+  if [ "$version" = 6 ] && [ "${#psk}" -lt 12 ]; then
+    print_err "Snell v6 的 PSK 至少 12 字节（当前 ${#psk}）。"
+    return 1
+  fi
+  node_json="$(jq -n \
+    --arg protocol "snell" \
+    --arg name "$name" \
+    --argjson port "$port" \
+    --argjson snell_version "$version" '{
+      protocol: $protocol,
+      name: $name,
+      port: $port,
+      snell_version: $snell_version
+    }')" || return 1
+  secret_json="$(jq -n --arg password "$psk" '{ password: $password }')" || return 1
+  auto_save_node "$tag" "$node_json" "$secret_json" || return 1
+  print_ok "已写入节点：${name} | 端口: ${port} | Snell v${version}"
+}
+auto_add_otter() {
+  local port="$1"
+  local tag name sni quic advertise host token node_json secret_json
+  tag="$(generate_tag "otter")" || return 1
+  name="$(node_display_name "Otter")" || return 1
+  sni="$(env_var "ot_sni")" || return 1
+  [ -n "$sni" ] || sni="${OTTER_DEFAULT_SNI}"
+  quic="$(env_var "ot_quic")" || return 1
+  case "${quic,,}" in
+  0 | off | false | no | tcp) quic=0 ;;
+  *) quic=1 ;;
+  esac
+  advertise="$(env_var "ot_advertise")" || return 1
+  if [ -z "$advertise" ]; then
+    host="$(manager_env_or_setting "direct_host" "")" || return 1
+    [ -n "$host" ] || host="$(manager_env_or_setting "server_ip" "")" || return 1
+    [ -n "$host" ] || host="$(get_public_ip 2>/dev/null)" || true
+    if [ -z "$host" ]; then
+      print_err "无法确定 otter 的公网地址，请设置 server_ip 或 ot_advertise。"
+      return 1
+    fi
+    advertise="${host}:${port}"
+  fi
+  token="$(otter_new_token)" || return 1
+  otter_prepare_node "$tag" "$port" "$sni" "$advertise" "$quic" "$token" || return 1
+  node_json="$(jq -n \
+    --arg protocol "otter" \
+    --arg name "$name" \
+    --argjson port "$port" \
+    --arg tls_server "$sni" \
+    --arg otter_advertise "$advertise" \
+    --argjson otter_quic "$quic" '{
+      protocol: $protocol,
+      name: $name,
+      port: $port,
+      tls_server: $tls_server,
+      otter_advertise: $otter_advertise,
+      otter_quic: $otter_quic
+    }')" || return 1
+  secret_json="$(jq -n --arg password "$token" '{ password: $password }')" || return 1
+  auto_save_node "$tag" "$node_json" "$secret_json" || return 1
+  print_ok "已写入节点：${name} | 端口: ${port} | UDP(QUIC): ${quic}"
+}
 auto_add_tuic_v5() {
   local port="$1"
   local tag name uuid password tls_server cert_bundle cert_mode cert_file key_file node_json secret_json
@@ -526,7 +598,9 @@ auto_install() {
   fi
   init_storage || { auto_install_abort; return 1; }
   local core_prepared=false
-  if [ ! -x "${MIHOMO_BIN}" ]; then
+  # 核心缺失或版本落后于固定版本时，必须在节点事务之外安装：install_core 拒绝在
+  # 未提交事务内运行（_AUTO_ROLLBACK_DIR 已置位），否则内核永远停在旧版本。
+  if [ ! -x "${MIHOMO_BIN}" ] || ! core_version_matches_pin; then
     print_info "先准备核心依赖；成功后单独提交，再开始节点事务。"
     ensure_singbox_ready || { auto_install_abort; return 1; }
     core_prepared=true
@@ -655,6 +729,20 @@ auto_install() {
     hy2)
       if auto_try_port "$port" "Hysteria2"; then
         auto_add_hy2 "$port" && added=$((added + 1)) || failed=$((failed + 1))
+      else
+        failed=$((failed + 1))
+      fi
+      ;;
+    snell)
+      if auto_try_port "$port" "Snell"; then
+        auto_add_snell "$port" && added=$((added + 1)) || failed=$((failed + 1))
+      else
+        failed=$((failed + 1))
+      fi
+      ;;
+    otter)
+      if auto_try_port "$port" "Otter"; then
+        auto_add_otter "$port" && added=$((added + 1)) || failed=$((failed + 1))
       else
         failed=$((failed + 1))
       fi

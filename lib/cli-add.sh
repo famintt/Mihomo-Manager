@@ -124,7 +124,7 @@ cli_add() {
   done
   [ -n "$protocol" ] || { print_err "缺少 --protocol"; cli_add_usage; return 2; }
   protocol=$(printf '%s' "$protocol" | tr '[:upper:]' '[:lower:]')
-  case "$protocol" in reality|vless-reality|xudp|xudp-reality|vless-xudp|anytls|tuic|tuic-v5|hysteria2|hy2|socks5|argo|vless-argo|ws|vless-ws|vless-ws-tls) ;; *) print_err "不支持的协议：$protocol"; return 2 ;; esac
+  case "$protocol" in reality|vless-reality|xudp|xudp-reality|vless-xudp|anytls|tuic|tuic-v5|hysteria2|hy2|socks5|argo|vless-argo|ws|vless-ws|vless-ws-tls|snell|snell-v5|snell-v6|otter|ot) ;; *) print_err "不支持的协议：$protocol"; return 2 ;; esac
   if [ "$port_supplied" = true ]; then port=$(cli_normalize_port "$port") || { print_err "端口无效"; return 2; }
   else port=$(random_free_port); port=$(cli_normalize_port "$port") || { print_err "随机端口无效"; return 2; }; fi
   if [ -n "$argo_port" ]; then argo_port=$(cli_normalize_port "$argo_port") || { print_err "Argo 端口无效"; return 2; }; fi
@@ -141,6 +141,11 @@ cli_add() {
     anytls) export anypt="$port"; [ -n "$sni" ] && export any_sni="$sni" ;;
     tuic|tuic-v5) export tupt="$port"; [ -n "$sni" ] && export tu_sni="$sni" ;;
     hysteria2|hy2) export hypt="$port"; [ -n "$sni" ] && export hy_sni="$sni" ;;
+    snell|snell-v5|snell-v6)
+      export snpt="$port"
+      case "$protocol" in snell-v5) export sn_version=5 ;; *) export sn_version=6 ;; esac
+      ;;
+    otter|ot) export otpt="$port"; [ -n "$sni" ] && export ot_sni="$sni" ;;
     socks5) export socks5pt="$port"; [ -n "$s5user" ] && export socks5_username="$s5user"; [ -n "$s5pass" ] && export socks5_password="$s5pass" ;;
     argo|vless-argo) export argo=vlpt argo_pt="$port"; [ -n "$argo_host" ] && export argo_cdn_host="$argo_host"; [ -n "$argo_port" ] && export argo_cdn_port="$argo_port" ;;
     ws|vless-ws|vless-ws-tls) export wspt="$port" ws_mode=cdn; [ -n "$sni" ] && export ws_cdn_sni="$sni" ;;

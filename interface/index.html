@@ -213,6 +213,8 @@
           <div class="pitem"><label>AnyTLS <span class="pill">anypt</span></label><input type="text" class="port-input" id="anypt" placeholder="如 5443，或点 🎲 随机" inputmode="numeric"></div>
           <div class="pitem"><label>TUIC v5 <span class="pill">tupt</span></label><input type="text" class="port-input" id="tupt" placeholder="如 10443，或点 🎲 随机" inputmode="numeric"></div>
           <div class="pitem"><label>Hysteria2 <span class="pill">hypt</span></label><input type="text" class="port-input" id="hypt" placeholder="如 11443，或点 🎲 随机" inputmode="numeric"></div>
+          <div class="pitem"><label>Snell <span class="pill">snpt</span></label><input type="text" class="port-input" id="snpt" placeholder="如 24443（默认 v6，需 Mihomo ≥1.19.34）" inputmode="numeric"></div>
+          <div class="pitem"><label>Otter <span class="pill">otpt</span></label><input type="text" class="port-input" id="otpt" placeholder="如 24444（侧车进程，需 otter-client 导入）" inputmode="numeric"></div>
         </div>
       </section>
 
@@ -819,7 +821,7 @@
       numEnv('mtpt', 'mtpt', envs);
     }
     // 直连协议端口：关闭/禁用的表单值不进入生成命令
-    ['vlrt', 'vxpt', 'tupt', 'anypt', 'hypt'].forEach(function (k) { numEnv(k, k, envs); });
+    ['vlrt', 'vxpt', 'tupt', 'anypt', 'hypt', 'snpt', 'otpt'].forEach(function (k) { numEnv(k, k, envs); });
     if (val('ws-mode') === 'cdn') numEnv('wspt', 'wspt', envs);
     if (val('socks5-mode') === 'on') {
       numEnv('socks5pt', 'socks5pt', envs);

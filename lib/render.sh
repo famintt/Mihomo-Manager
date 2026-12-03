@@ -106,10 +106,40 @@ clash_api_enabled() {
   esac
 }
 
+# 端口是否被“非本管理器”进程占用：本机常有 sbm/xm 共存，Clash API 撞端口会让
+# mihomo 反复重启（External controller listen error: bind: address already in use）。
+clash_api_port_held_by_other() {
+  local port="$1" owner pid
+  command -v ss >/dev/null 2>&1 || return 1
+  owner="$(cat "${PID_FILE:-}" 2>/dev/null || true)"
+  while IFS= read -r pid; do
+    [ -n "$pid" ] || continue
+    [ "$pid" = "$owner" ] && continue
+    return 0
+  done < <(ss -lntpH "sport = :${port}" 2>/dev/null | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u)
+  return 1
+}
+
 clash_api_port() {
-  local p
+  local p explicit=0 cand n
   p="$(manager_env_or_setting "clash_api_port" "19990")"
   [[ "${p}" =~ ^[0-9]+$ ]] && [ "${p}" -ge 1 ] && [ "${p}" -le 65535 ] || p="19990"
+  # 显式通过环境变量指定时不自动改端口，交由用户决定。
+  [ -z "${clash_api_port:-}" ] || explicit=1
+  if [ "${explicit}" = 0 ] && clash_api_port_held_by_other "${p}"; then
+    n=0
+    for cand in $(seq "${p}" $((p + 19))); do
+      [ "${cand}" -le 65535 ] || break
+      [ "${cand}" = "${p}" ] && continue
+      n=$((n + 1))
+      if ! clash_api_port_held_by_other "${cand}" && ! metadata_has_port "${cand}"; then
+        print_warn "Clash API 端口 ${p} 被其他进程占用，已自动改用 ${cand}（可用 clash_api_port 固定）。"
+        set_setting clash_api_port "${cand}" || return 1
+        p="${cand}"
+        break
+      fi
+    done
+  fi
   printf '%s' "${p}"
 }
 
@@ -334,7 +364,7 @@ _render_certificate_path() {
 render_inbound_for_tag() {
   local tag="$1"
   local protocol name port uuid password cert_file key_file ws_path reality_server
-  local up_mbps down_mbps private_key short_id username
+  local up_mbps down_mbps private_key short_id username snell_version
 
   # 单次 jq 批量取出 nodes+secrets 全部字段，替代逐字段 node_value/secret_value（每节点省多次 jq 启动）
   node_meta_array "$tag" || return 1
@@ -473,6 +503,28 @@ render_inbound_for_tag() {
     printf '      - h3\n' || return 1
     yaml_emit '    certificate: %s\n' "$cert_file" || return 1
     yaml_emit '    private-key: %s\n' "$key_file" || return 1
+    ;;
+  snell)
+    # mihomo 1.19.x 起支持 snell 入站监听；v6 需要 1.19.34 及以上内核。
+    printf '  - type: snell\n' || return 1
+    yaml_emit '    name: %s\n' "$tag" || return 1
+    yaml_emit '    listen: %s\n' '::' || return 1
+    printf '    port: %s\n' "$port" || return 1
+    yaml_emit '    psk: %s\n' "$password" || return 1
+    if ! snell_version="$(node_value "$tag" snell_version)"; then
+      print_err "读取 Snell 版本失败：$tag"
+      return 1
+    fi
+    case "$snell_version" in
+    5 | 6) ;;
+    *) snell_version=6 ;;
+    esac
+    printf '    version: %s\n' "$snell_version" || return 1
+    printf '    udp: true\n' || return 1
+    ;;
+  otter)
+    # otter 是独立侧车进程（otter-server），不写进 mihomo 入站配置。
+    return 0
     ;;
   socks5)
     printf '  - type: socks\n' || return 1

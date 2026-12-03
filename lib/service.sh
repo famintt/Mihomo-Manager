@@ -761,6 +761,7 @@ stop_service() {
   if systemd_available; then systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || rc=1
   elif openrc_available; then rc-service "$SERVICE_NAME" stop >/dev/null 2>&1 || rc=1; fi
   stop_mihomo_pid_file || rc=1
+  if [ "${MM_TEST_MODE:-0}" != 1 ]; then otter_stop_all || true; fi
   if [ "$rc" = 0 ]; then socks5_whitelist_cleanup || rc=1; fi
   return "$rc"
 }
@@ -935,6 +936,9 @@ start_service() {
       return 1
     fi
   fi
+  if [ "${MM_TEST_MODE:-0}" != 1 ] && ! otter_sync_all; then
+    print_warn "部分 otter 侧车节点未能启动，请检查：systemctl status \$(otter_unit_name <tag>) 或节点日志。"
+  fi
   if [ "${MM_TEST_MODE:-0}" != 1 ]; then verify_data_plane_ready || { stop_service || true; return 1; }; fi
   if [ "${MM_DEFER_WATCHDOG_ENABLE:-0}" != 1 ] && ! ensure_watchdog_enabled; then
     stop_service || true
@@ -946,10 +950,21 @@ start_service() {
 
 
 
+core_version_matches_pin() {
+  local out actual
+  [ -x "${MIHOMO_BIN}" ] && [ ! -L "${MIHOMO_BIN}" ] || return 1
+  out="$(timeout 20 "${MIHOMO_BIN}" -v 2>/dev/null)" || return 1
+  actual="$(sed -nE 's/^Mihomo Meta v?([0-9]+\.[0-9]+\.[0-9]+)([[:space:]].*)?$/\1/p' <<<"$out")" || return 1
+  [ -n "$actual" ] && [ "$actual" = "${MIHOMO_VERSION#v}" ]
+}
+
 ensure_singbox_ready() {
   init_storage || return 1
   if [ ! -x "${MIHOMO_BIN}" ]; then
     print_info "检测到 mihomo 尚未安装，开始自动安装。"
+    install_core || return 1
+  elif ! core_version_matches_pin; then
+    print_info "mihomo 内核版本与固定版本 ${MIHOMO_VERSION} 不一致，开始更新内核。"
     install_core || return 1
   fi
   # F-05：systemd unit 缺失时补建（历史上 install 若中途失败/被清理会留下无 unit 状态，
