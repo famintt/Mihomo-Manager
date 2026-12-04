@@ -1111,6 +1111,8 @@ assert_eval_true "缺少 jq 时给出明确提示" 'grep -q "缺少 jq，无法�
 assert_eval_true "安装器 bootstrap 安装 jq" 'grep -q "coreutils findutils grep sed gawk jq" "${ROOT_DIR}/install.sh"'
 assert_eval_true "Otter 端口被遗留进程占用时先回收" 'awk "/^auto_try_port\(\)/,/^}/" "${ROOT_DIR}/lib/node-spec.sh" | grep -q "otter_reclaim_port"'
 
+assert_eval_true "回收 Otter 端口后失效端口缓存" 'awk "/^auto_try_port\(\)/,/^}/" "${ROOT_DIR}/lib/node-spec.sh" | grep -q "invalidate_port_caches"'
+
 echo "冒烟测试结果：通过 ${PASS}，失败 ${FAIL}"
 if [ "${FAIL}" -gt 0 ]; then
   exit 1

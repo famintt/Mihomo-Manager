@@ -100,8 +100,10 @@ auto_try_port() {
   if ! port_available "$port"; then
     # Otter 上次事务失败可能遗留 otter-server 进程占着端口，先回收再判定。
     if [ "$label" = "Otter" ] && declare -F otter_reclaim_port >/dev/null 2>&1 &&
-      otter_reclaim_port "$port" && port_available "$port"; then
-      return 0
+      otter_reclaim_port "$port"; then
+      # 端口快照是在回收前抓的，必须失效后再判定，否则仍按旧快照拒绝。
+      declare -F invalidate_port_caches >/dev/null 2>&1 && invalidate_port_caches
+      port_available "$port" && return 0
     fi
     print_warn "端口 ${port} 已被占用，跳过 ${label} 节点。"
     return 1
