@@ -8,6 +8,12 @@
 
 `cloudflared` 固定版本从 `2026.8.3` 提升到 `2026.12.0`（四个架构 SHA256 全部重算），并新增 `scripts/update-cloudflared-pin.sh` 支持每月巡检与更新（`--check` 落后返回非零）。另修复 fake-IP DNS（198.18.0.0/15）导致无效 Argo 域名被误判为可解析的问题。
 
+## v1.3.8 审计整改（2026-12-04）
+
+- Otter 下载改为失败关闭（静态构建固定摘要；官方构建需显式 `OTTER_ALLOW_UPSTREAM=1` + `OTTER_UPSTREAM_SHA256`）
+- Otter 候选二进制校验后原子替换
+- Otter systemd 单元加 `NoNewPrivileges`/`PrivateTmp`/`ProtectSystem=strict`/`ReadWritePaths` 等收紧边界
+
 ## 快速安装
 
 ```bash

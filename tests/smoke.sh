@@ -1085,6 +1085,13 @@ assert_eval_true "README 声明月度更新要求" 'grep -q "每月至少检查�
 assert_eval_true "fake-IP 地址被识别为非真实解析" 'argo_addr_is_fake_ip 198.18.1.12'
 assert_eval_false "真实地址不误判为 fake-IP" 'argo_addr_is_fake_ip 1.1.1.1'
 
+# --- 2026-12-04 审计整改断言 ---
+assert_eval_true "otter 下载失败关闭（不再回退官方 latest）" 'grep -q "OTTER_ALLOW_UPSTREAM" "${ROOT_DIR}/lib/otter.sh"'
+assert_eval_false "otter 官方分支不再依赖 SHA256SUMS" 'grep -q "SHA256SUMS" "${ROOT_DIR}/lib/otter.sh"'
+assert_eval_true "otter systemd 单元禁止提权" 'grep -q "^NoNewPrivileges=yes" "${ROOT_DIR}/lib/otter.sh"'
+assert_eval_true "otter systemd 单元只读系统盘" 'grep -q "^ProtectSystem=strict" "${ROOT_DIR}/lib/otter.sh"'
+assert_eval_true "start_service 同步 otter 侧车" 'awk "/^start_service\(\)/,/^}/" "${ROOT_DIR}/lib/service.sh" | grep -q "otter_sync_all"'
+
 echo "冒烟测试结果：通过 ${PASS}，失败 ${FAIL}"
 if [ "${FAIL}" -gt 0 ]; then
   exit 1
