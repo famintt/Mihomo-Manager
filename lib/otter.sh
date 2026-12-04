@@ -504,6 +504,37 @@ otter_platform_reason() {
   printf 'Otter 静态构建不可用，官方二进制需要 glibc >= 2.34（当前 %s）' "$glibc"
 }
 
+otter_reclaim_port() {
+  local port="$1" line pid comm found=0
+  command -v ss >/dev/null 2>&1 || return 0
+  line="$(ss -lntpH "sport = :$port" 2>/dev/null | head -1)"
+  [ -n "$line" ] || return 0
+  pid="$(printf '%s' "$line" | sed -n 's/.*pid=\([0-9]\{1,\}\).*/\1/p')"
+  if [ -n "$pid" ]; then
+    comm="$(cat "/proc/$pid/comm" 2>/dev/null || true)"
+    case "$comm" in
+      otter-server|ld-musl-*|ld-linux-*) found=1 ;;
+    esac
+    if [ "$found" = 1 ] && ! tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -q otter-server; then
+      found=0
+    fi
+  fi
+  [ "$found" = 1 ] || return 1
+  print_warn "端口 $port 上是本管理器遗留的 Otter 进程（pid $pid），先回收再重建节点。"
+  if systemd_available; then
+    local unit
+    for unit in $(systemctl list-units --all --plain --no-legend 'otter-*.service' 2>/dev/null | awk '{print $1}'); do
+      systemctl stop "$unit" >/dev/null 2>&1 || true
+      rm -f "/etc/systemd/system/$unit" 2>/dev/null || true
+    done
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+  kill "$pid" >/dev/null 2>&1 || true
+  sleep 1
+  [ -z "$(ss -lntpH "sport = :$port" 2>/dev/null | head -1)" ] || return 1
+  return 0
+}
+
 otter_prepare_node() {
   if ! otter_platform_supported; then
     print_warn "$(otter_platform_reason)；本机跳过 Otter，其余节点不受影响。"
@@ -520,6 +551,13 @@ otter_prepare_node() {
   if [ ! -f "$dir/server.crt" ] || [ ! -f "$dir/server.key" ]; then
     otter_generate_cert "$dir" "$sni" || return 1
   fi
+  if ! otter_reclaim_port "$port"; then
+    if [ -n "$(ss -lntpH "sport = :$port" 2>/dev/null | head -1)" ]; then
+      print_err "端口 $port 被其他进程占用（不是 Otter），无法创建 Otter 节点。"
+      return 1
+    fi
+  fi
+  rm -f "$(otter_service_unit "$tag")" 2>/dev/null || true
   otter_write_server_toml "$dir" "$port" "$token" "$quic" || return 1
   otter_write_invitation "$dir" "$advertise" "$sni" "$token" "$quic" || return 1
   otter_link_from_invitation "$dir" "$sni" >"$dir/link.txt" || return 1

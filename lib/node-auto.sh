@@ -372,7 +372,7 @@ auto_add_snell() {
   version="$(env_var "sn_version")" || return 1
   case "$version" in
   5 | 6) ;;
-  *) version=6 ;;
+  *) version=5 ;;
   esac
   if [ "$version" = 6 ] && [ "${#psk}" -lt 12 ]; then
     print_err "Snell v6 的 PSK 至少 12 字节（当前 ${#psk}）。"

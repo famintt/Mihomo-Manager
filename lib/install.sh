@@ -750,6 +750,7 @@ install_core_rollback() {
     install_stop_watchdog || failed=1
     install_core_stop_new_dependents "$txn" || failed=1
     if [ -f "$txn/.service-touched" ]; then stop_service || failed=1; fi
+    otter_stop_all >/dev/null 2>&1 || true
     if [ "$failed" = 0 ] && install_core_verify_snapshot "$txn"; then
       if [ -d "$txn/sysctl" ]; then net_tune_runtime_restore "$txn/sysctl" || print_warn "网络运行值恢复失败（只读 sysctl），已跳过：$txn/sysctl"; fi
       install_restore_paths "$txn/project" || failed=1
@@ -757,6 +758,7 @@ install_core_rollback() {
       restore_raw_state "$txn/state" || failed=1
       install_core_restore_metadata "$txn" || failed=1
       if [ "$failed" = 0 ]; then install_core_restore_runtime "$txn" true || failed=1; fi
+      if [ "$failed" = 0 ]; then otter_sync_all >/dev/null 2>&1 || true; fi
     else failed=1; fi
   fi
   if [ "$failed" = 0 ]; then install_core_cleanup "$txn" || failed=1; fi

@@ -517,7 +517,7 @@ render_inbound_for_tag() {
     fi
     case "$snell_version" in
     5 | 6) ;;
-    *) snell_version=6 ;;
+    *) snell_version=5 ;;
     esac
     printf '    version: %s\n' "$snell_version" || return 1
     printf '    udp: true\n' || return 1

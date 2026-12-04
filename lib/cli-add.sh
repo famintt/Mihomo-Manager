@@ -143,7 +143,7 @@ cli_add() {
     hysteria2|hy2) export hypt="$port"; [ -n "$sni" ] && export hy_sni="$sni" ;;
     snell|snell-v5|snell-v6)
       export snpt="$port"
-      case "$protocol" in snell-v5) export sn_version=5 ;; *) export sn_version=6 ;; esac
+      case "$protocol" in snell-v6) export sn_version=6 ;; *) export sn_version=5 ;; esac
       ;;
     otter|ot) export otpt="$port"; [ -n "$sni" ] && export ot_sni="$sni" ;;
     socks5) export socks5pt="$port"; [ -n "$s5user" ] && export socks5_username="$s5user"; [ -n "$s5pass" ] && export socks5_password="$s5pass" ;;
