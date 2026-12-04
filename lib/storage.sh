@@ -31,11 +31,23 @@ validate_json_object() {
 }
 
 validate_storage_tables() {
-  local nodes="${1:-${NODES_FILE}}" secrets="${2:-${SECRETS_FILE}}" file
+  local nodes="${1:-${NODES_FILE}}" secrets="${2:-${SECRETS_FILE}}" file size
   for file in "$nodes" "$secrets"; do
-    if [ ! -f "$file" ] || [ -L "$file" ] ||
-      ! jq -se 'length == 1 and (.[0] | type == "object" and all(.[]; type == "object"))' "$file" >/dev/null 2>&1; then
-      print_err "状态表缺失或不是有效的 JSON 对象，停止操作：$file"
+    if [ ! -f "$file" ]; then
+      print_err "状态表不存在，停止操作：$file（目录：$(dirname -- "$file")）"
+      return 1
+    fi
+    if [ -L "$file" ]; then
+      print_err "状态表是符号链接，拒绝操作：$file"
+      return 1
+    fi
+    if ! command -v jq >/dev/null 2>&1; then
+      print_err "缺少 jq，无法校验状态表：$file（Alpine: apk add jq；Debian/Ubuntu 自带）"
+      return 1
+    fi
+    if ! jq -se 'length == 1 and (.[0] | type == "object" and all(.[]; type == "object"))' "$file" >/dev/null 2>&1; then
+      size="$(wc -c <"$file" 2>/dev/null | tr -d ' ' || printf '?')"
+      print_err "状态表不是有效的 JSON 对象，停止操作：$file（${size} 字节，前 80 字节：$(head -c 80 "$file" 2>/dev/null | tr '\n' ' ')）"
       return 1
     fi
   done

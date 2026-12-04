@@ -1105,6 +1105,12 @@ assert_eval_false "安装器不依赖 GNU find -printf" 'grep -q -- "-printf" "$
 assert_eval_true "安装器在 Alpine 自动补装运行依赖" 'grep -q "apk add --no-cache bash curl ca-certificates gzip tar" "${ROOT_DIR}/install.sh"'
 assert_eval_true "安装器检测到非 GNU tar 时自动安装" 'grep -q "补齐 Alpine 运行依赖" "${ROOT_DIR}/install.sh"'
 
+# --- v1.3.13：Alpine 诊断与 Otter 端口回收 ---
+assert_eval_true "状态表校验给出可诊断原因" 'grep -q "状态表不存在，停止操作" "${ROOT_DIR}/lib/storage.sh"'
+assert_eval_true "缺少 jq 时给出明确提示" 'grep -q "缺少 jq，无法校验状态表" "${ROOT_DIR}/lib/storage.sh"'
+assert_eval_true "安装器 bootstrap 安装 jq" 'grep -q "coreutils findutils grep sed gawk jq" "${ROOT_DIR}/install.sh"'
+assert_eval_true "Otter 端口被遗留进程占用时先回收" 'awk "/^auto_try_port\(\)/,/^}/" "${ROOT_DIR}/lib/node-spec.sh" | grep -q "otter_reclaim_port"'
+
 echo "冒烟测试结果：通过 ${PASS}，失败 ${FAIL}"
 if [ "${FAIL}" -gt 0 ]; then
   exit 1
