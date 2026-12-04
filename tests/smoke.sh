@@ -1101,6 +1101,13 @@ assert_eval_true "otter systemd 单元禁止提权" 'grep -q "^NoNewPrivileges=y
 assert_eval_true "otter systemd 单元只读系统盘" 'grep -q "^ProtectSystem=strict" "${ROOT_DIR}/lib/otter.sh"'
 assert_eval_true "start_service 同步 otter 侧车" 'awk "/^start_service\(\)/,/^}/" "${ROOT_DIR}/lib/service.sh" | grep -q "otter_sync_all"'
 
+# --- 菜单 1 与 7 合并（v1.3.10）---
+assert_eval_true "菜单合并为安装/更新（代码+组件+配置）" 'grep -q "1. 安装/更新（代码+组件+配置）" "${ROOT_DIR}/lib/menu.sh"'
+assert_eval_false "菜单不再有独立的更新项目文件" 'grep -q "更新项目文件" "${ROOT_DIR}/lib/menu.sh"'
+assert_eval_true "update_all 子 shell 隔离 update_script" 'awk "/^update_all\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep -q "( MM_UPDATE_VERSION"'
+assert_eval_true "CLI 提供 core 动作" 'grep -q "^  core)" "${ROOT_DIR}/lib/cli.sh"'
+assert_eval_true "update_all 用新代码执行 core" 'awk "/^update_all\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep -q "MANAGER_CHAIN_UPDATE=1"'
+
 echo "冒烟测试结果：通过 ${PASS}，失败 ${FAIL}"
 if [ "${FAIL}" -gt 0 ]; then
   exit 1

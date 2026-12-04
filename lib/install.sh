@@ -903,6 +903,29 @@ update_script() {
   print_ok "项目文件已更新到 ${latest_tag}"
 }
 
+# 菜单 1：先更新项目文件（有新版本时），再用新代码安装/更新组件并重渲染配置。
+# install_core 只会按“当前进程内存里的代码”渲染配置，因此代码更新后必须换进程执行。
+update_all() {
+  local latest="" cli=""
+  cli="$(command -v mm 2>/dev/null || true)"
+  [ -n "$cli" ] || cli="/usr/local/bin/mm"
+  latest="$(latest_release_tag 2>/dev/null || true)"
+  if [ -n "$latest" ] && [ "$latest" != "v${SCRIPT_VERSION}" ]; then
+    print_info "发现项目新版本 ${latest}（当前 v${SCRIPT_VERSION}），先更新项目文件…"
+    # 子 shell 隔离：update_script 内部 fatal 会直接退出，不应带走菜单。
+    if ( MM_UPDATE_VERSION="$latest" update_script ); then
+      print_ok "项目文件已更新到 ${latest}，重新载入后继续安装组件…"
+      if ! MANAGER_CHAIN_UPDATE=1 "$cli" core; then
+        print_err "组件安装未完成；代码已是 ${latest}，请重新执行 mm 后选择 1 继续。"
+        return 1
+      fi
+      exec "$cli"
+    fi
+    print_warn "项目文件更新失败，改用当前版本继续安装组件。"
+  fi
+  install_core
+}
+
 install_restore_systemd_unit_state() {
   local unit="$1" was_active="$2" was_enabled="$3"
   if [ "$was_active" = true ]; then systemctl start "$unit" >/dev/null 2>&1 || return 1

@@ -4,6 +4,10 @@
 
 面向常用 mihomo 内核的管理脚本：安装核心、添加节点、生成分享链接、自动保活一体化，支持 VLESS-Vision-Reality / VLESS-XUDP-Reality / VLESS-WS-TLS / AnyTLS / VLESS-Argo / TUIC v5 / Hysteria2 / SOCKS5；并附带独立的 **MTProxy（Go mtg）** 管理脚本。
 
+## v1.3.10 菜单合并：安装/更新一步到位
+
+原来的「1. 安装/更新核心组件」只换内核、不换代码，「7. 更新项目文件」只换代码、不重渲染配置。现在合并为「1. 安装/更新（代码+组件+配置）」：先查最新 tag，有新版先更新项目文件，再以新进程执行 `mm core` 完成内核/cloudflared 安装、配置重渲染、单元重建与服务/Argo 重启；已是最新则直接重装组件。`7` 已取消，原 8/9/10 顺延为 7/8/9。新增 CLI `mm core`。
+
 ## v1.3.7 cloudflared 固定版本更新到 2026.12.0
 
 `cloudflared` 固定版本从 `2026.8.3` 提升到 `2026.12.0`（四个架构 SHA256 全部重算），并新增 `scripts/update-cloudflared-pin.sh` 支持每月巡检与更新（`--check` 落后返回非零）。另修复 fake-IP DNS（198.18.0.0/15）导致无效 Argo 域名被误判为可解析的问题。
