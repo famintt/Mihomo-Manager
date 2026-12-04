@@ -7,7 +7,6 @@ cli_add_usage() {
 
 协议:
   reality       VLESS-Reality (TCP)
-  xudp          VLESS+XUDP+Reality (TCP)
   anytls        AnyTLS (TCP)
   tuic          TUIC v5 (UDP)
   hysteria2     Hysteria2 (UDP)
@@ -124,7 +123,7 @@ cli_add() {
   done
   [ -n "$protocol" ] || { print_err "缺少 --protocol"; cli_add_usage; return 2; }
   protocol=$(printf '%s' "$protocol" | tr '[:upper:]' '[:lower:]')
-  case "$protocol" in reality|vless-reality|xudp|xudp-reality|vless-xudp|anytls|tuic|tuic-v5|hysteria2|hy2|socks5|argo|vless-argo|ws|vless-ws|vless-ws-tls|snell|snell-v5|snell-v6|otter|ot) ;; *) print_err "不支持的协议：$protocol"; return 2 ;; esac
+  case "$protocol" in reality|vless-reality|anytls|tuic|tuic-v5|hysteria2|hy2|socks5|argo|vless-argo|ws|vless-ws|vless-ws-tls|snell|snell-v5|snell-v6|otter|ot) ;; *) print_err "不支持的协议：$protocol"; return 2 ;; esac
   if [ "$port_supplied" = true ]; then port=$(cli_normalize_port "$port") || { print_err "端口无效"; return 2; }
   else port=$(random_free_port); port=$(cli_normalize_port "$port") || { print_err "随机端口无效"; return 2; }; fi
   if [ -n "$argo_port" ]; then argo_port=$(cli_normalize_port "$argo_port") || { print_err "Argo 端口无效"; return 2; }; fi
@@ -137,7 +136,6 @@ cli_add() {
   [ -n "$direct_host" ] && export direct_host
   case "$protocol" in
     reality|vless-reality) export vlrt="$port"; [ -n "$sni" ] && export vl_sni="$sni" ;;
-    xudp|xudp-reality|vless-xudp) export vxpt="$port"; [ -n "$sni" ] && export vx_sni="$sni" ;;
     anytls) export anypt="$port"; [ -n "$sni" ] && export any_sni="$sni" ;;
     tuic|tuic-v5) export tupt="$port"; [ -n "$sni" ] && export tu_sni="$sni" ;;
     hysteria2|hy2) export hypt="$port"; [ -n "$sni" ] && export hy_sni="$sni" ;;

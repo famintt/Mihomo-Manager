@@ -159,9 +159,7 @@ assert_eval_false "env_port 端口越界" 'vlrt=70000; env_port vlrt'
 assert_eval_false "env_port 未设置" 'unset vlrt; env_port vlrt'
 assert_eval_true "auto_has_node_env 有 vlrt" 'vlrt=2083; auto_has_node_env'
 assert_eval_true "auto_has_node_env 有 argo" 'argo=vlpt; auto_has_node_env'
-assert_eval_true "auto_has_node_env 有 vxpt" 'vxpt=5444; auto_has_node_env'
-assert_eval_true "auto_collect_specs 含 vxpt" 'export vxpt=20840; grep -q "vless-xudp 20840" <<<"$(auto_collect_specs)"'
-assert_eval_false "auto_has_node_env 全空" 'unset vlrt vxpt wspt tupt anypt hypt socks5pt argo; auto_has_node_env'
+assert_eval_false "auto_has_node_env 全空" 'unset vlrt wspt tupt anypt hypt snpt otpt socks5pt argo; auto_has_node_env'
 assert_eval_true "auto_argo_requested vlpt" 'argo=vlpt; auto_argo_requested'
 assert_eval_false "auto_argo_requested trpt" 'argo=trpt; auto_argo_requested'
 assert_eval_false "auto_argo_requested 未设置" 'unset argo; auto_argo_requested'
@@ -798,17 +796,6 @@ assert_eq "端到端前置清空" "0" "$(jq length "${NODES_FILE}")"
 # ---------------------------------------------------------------------------
 # Strict Mihomo fixture is created before the first render above.
 
-# XUDP Reality 独立回归：不改变下方 6 协议 auto_install 基线
-export vxpt=20837 vx_sni=www.bing.com
-assert_eval_true "XUDP 自动添加成功" '( auto_add_vless_xudp 20837 )'
-_xudp_tag="$(jq -r 'to_entries[] | select(.value.protocol=="vless-xudp") | .key' "${NODES_FILE}" | head -n 1)"
-assert_eq "XUDP 协议写入" "vless-xudp" "$(node_value "${_xudp_tag}" protocol)"
-assert_eval_true "XUDP 节点含 Reality 公钥" 'jq -e "to_entries[] | select(.value.protocol==\"vless-xudp\") | .value.public_key | length > 0" "${NODES_FILE}"'
-render_config
-assert_eval_true "XUDP listener 渲染" 'grep -q "name: .*XUDP" "${CONFIG_FILE}"'
-assert_eval_false "XUDP listener 不带 flow" 'grep -A8 "name: .*XUDP" "${CONFIG_FILE}" | grep -q "flow:"'
-assert_eval_true "XUDP 分享链接含 packetEncoding" "build_share_link '${_xudp_tag}' | grep -q 'security=reality.*packetEncoding=xudp'"
-unset vxpt
 wipe_records
 # Host service managers and firewall state are exercised in audit-service.sh.
 # This suite checks node orchestration with a deterministic lifecycle boundary.
@@ -1002,7 +989,6 @@ assert_eval_true "mtp_tg_secret 可解码回原文" 's="$(mtp_tg_secret "cafebab
 assert_eq "命名：小写机器名+Reality" "hk-yt-Reality" "$(ENV_NAME=hk-yt node_display_name Reality)"
 assert_eq "命名：大小写机器名+AnyTLS" "HK-YT-AnyTLS" "$(ENV_NAME=HK-YT node_display_name AnyTLS)"
 assert_eq "命名：TUIC" "TUIC" "$(ENV_NAME='' node_display_name TUIC)"
-assert_eq "命名：XUDP" "MiXeD-XUDP" "$(ENV_NAME=MiXeD node_display_name XUDP)"
 
 rm -rf "${TEST_ROOT}"
 
@@ -1101,12 +1087,18 @@ assert_eval_true "otter systemd 单元禁止提权" 'grep -q "^NoNewPrivileges=y
 assert_eval_true "otter systemd 单元只读系统盘" 'grep -q "^ProtectSystem=strict" "${ROOT_DIR}/lib/otter.sh"'
 assert_eval_true "start_service 同步 otter 侧车" 'awk "/^start_service\(\)/,/^}/" "${ROOT_DIR}/lib/service.sh" | grep -q "otter_sync_all"'
 
-# --- 菜单 1 与 7 合并（v1.3.10）---
+# --- 菜单 1 与 7 合并（v1.3.11）---
 assert_eval_true "菜单合并为安装/更新（代码+组件+配置）" 'grep -q "1. 安装/更新（代码+组件+配置）" "${ROOT_DIR}/lib/menu.sh"'
 assert_eval_false "菜单不再有独立的更新项目文件" 'grep -q "更新项目文件" "${ROOT_DIR}/lib/menu.sh"'
 assert_eval_true "update_all 子 shell 隔离 update_script" 'awk "/^update_all\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep -q "( MM_UPDATE_VERSION"'
 assert_eval_true "CLI 提供 core 动作" 'grep -q "^  core)" "${ROOT_DIR}/lib/cli.sh"'
 assert_eval_true "update_all 用新代码执行 core" 'awk "/^update_all\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep -q "MANAGER_CHAIN_UPDATE=1"'
+
+# --- v1.3.11：移除 VLESS+XUDP+Reality、命令生成器加下载器回退 ---
+assert_eval_false "UI 不再提供 VLESS+XUDP" 'grep -q "vxpt" "${ROOT_DIR}/interface/index.html"'
+assert_eval_false "CLI 不再支持 xudp" 'grep -qi "xudp" "${ROOT_DIR}/lib/cli-add.sh"'
+assert_eval_false "一键安装不接受 vxpt" 'grep -q "vxpt" "${ROOT_DIR}/lib/node-auto.sh"'
+assert_eval_true "命令生成器带 curl/wget 回退" 'grep -qF "2>/dev/null || wget -qO- " "${ROOT_DIR}/interface/index.html"'
 
 echo "冒烟测试结果：通过 ${PASS}，失败 ${FAIL}"
 if [ "${FAIL}" -gt 0 ]; then
