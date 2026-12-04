@@ -348,6 +348,50 @@ probe_edge_family() {
   command_exists curl && curl -q -fsS "-${fam}" --connect-timeout 3 --max-time 4 "https://region1.v2.argotunnel.com" >/dev/null 2>&1
 }
 
+# ---- cloudflared 通道解析（latest 跟随官方最新，pin 严格固定） ----
+cloudflared_pin_cache_file() {
+  printf '%s/cloudflared-pin.env' "${BASE_DIR}"
+}
+
+# 解析官方最新 tag：只走 git 协议，不调用 GitHub REST/GraphQL API。
+cloudflared_latest_tag() {
+  local out tag
+  command_exists git || return 1
+  out="$(timeout 25 git ls-remote --tags --refs https://github.com/cloudflare/cloudflared 2>/dev/null)" || return 1
+  tag="$(printf '%s\n' "$out" |
+    sed -n 's#.*refs/tags/\([0-9]\{4\}\.[0-9]\{1,\}\.[0-9]\{1,\}\)$#\1#p' |
+    sort -V | tail -n 1)"
+  [ -n "$tag" ] || return 1
+  printf '%s' "$tag"
+}
+
+# 读取本地 pin 缓存中某版本某架构的摘要；缓存只记录我们自己下载并计算过的值。
+cloudflared_cached_digest() {
+  local version="$1" arch="$2" file line
+  file="$(cloudflared_pin_cache_file)"
+  [ -r "$file" ] || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      "digest $version $arch "*) printf '%s' "${line##* }"; return 0 ;;
+    esac
+  done <"$file"
+  return 1
+}
+
+# 记录摘要（同一 version+arch 覆盖，其他行保留）。
+cloudflared_record_digest() {
+  local version="$1" arch="$2" digest="$3" file tmp
+  file="$(cloudflared_pin_cache_file)"
+  mkdir -p "$(dirname "$file")" 2>/dev/null || return 1
+  tmp="$(mktemp)" || return 1
+  if [ -r "$file" ]; then
+    grep -v "^digest $version $arch " "$file" >"$tmp" 2>/dev/null || true
+  fi
+  printf 'digest %s %s %s\n' "$version" "$arch" "$digest" >>"$tmp"
+  chmod 0644 "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$file"
+}
+
 cloudflared_installed_version() {
   local out
   out="$("${CLOUDFLARED_BIN}" version 2>/dev/null | head -n 1 || true)"

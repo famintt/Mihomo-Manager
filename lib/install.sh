@@ -459,26 +459,47 @@ prepare_mihomo_candidate() {
 }
 
 prepare_cloudflared_candidate() {
-  local dir="$1" arch asset expected version output actual
+  local dir="$1" arch asset expected version output actual mode digest
   local -a urls=()
   arch="$(detect_arch)" || { print_err '不支持当前 CPU 架构。'; return 1; }
-  asset="${CLOUDFLARED_ASSET[$arch]:-}"; expected="${CLOUDFLARED_SHA256[$arch]:-}"
-  version="${CLOUDFLARED_VERSION:-}"
-  [[ "$version" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ && "$asset" =~ ^[A-Za-z0-9._-]+$ && "$expected" =~ ^[0-9a-f]{64}$ ]] || {
-    print_err 'cloudflared 固定版本、资产或 SHA256 元数据无效。'; return 1;
+  asset="${CLOUDFLARED_ASSET[$arch]:-}"
+  [ -n "$asset" ] || { print_err '未配置当前架构的 cloudflared 资产。'; return 1; }
+  read -r version expected mode < <(cloudflared_resolve_target "$arch" "$asset")
+  [[ "$version" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ && "$asset" =~ ^[A-Za-z0-9._-]+$ ]] || {
+    print_err 'cloudflared 版本或资产名无效。'; return 1;
   }
+  if [ "$mode" != tofu ]; then
+    [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || {
+      print_err 'cloudflared 缺少可信 SHA256 摘要，拒绝安装。'; return 1;
+    }
+  fi
   mkdir -p "$dir" || return 1
   urls+=("https://github.com/cloudflare/cloudflared/releases/download/$version/$asset")
   [ -z "${CLOUDFLARED_MIRROR_BASE:-}" ] || urls+=("$CLOUDFLARED_MIRROR_BASE/$asset")
-  download_file_multi "$dir/cloudflared" "${urls[@]}" &&
-    verify_sha256 "$dir/cloudflared" "$expected" && chmod 0755 "$dir/cloudflared" || {
-    print_err 'cloudflared 候选下载或摘要验证失败。'; return 1;
+  download_file_multi "$dir/cloudflared" "${urls[@]}" || {
+    print_err 'cloudflared 候选下载失败。'; return 1;
   }
+  if [ "$mode" = tofu ]; then
+    digest="$(sha256_file "$dir/cloudflared" 2>/dev/null || true)"
+    [[ "$digest" =~ ^[a-fA-F0-9]{64}$ ]] || { print_err '无法计算 cloudflared 摘要。'; return 1; }
+  else
+    verify_sha256 "$dir/cloudflared" "$expected" || {
+      print_err 'cloudflared 候选摘要验证失败。'; return 1;
+    }
+  fi
+  chmod 0755 "$dir/cloudflared" || return 1
   ensure_binary_runs "$dir/cloudflared" cloudflared version || return 1
   output="$(timeout 20 "$dir/cloudflared" version 2>/dev/null)" || return 1
   actual="$(sed -nE 's/^cloudflared version ([0-9]{4}\.[0-9]+\.[0-9]+)([[:space:]].*)?$/\1/p' <<<"$output")" || return 1
-  [ "$actual" = "$version" ] || { print_err "cloudflared 候选运行版本不等于固定版本 $version。"; return 1; }
+  [ "$actual" = "$version" ] || { print_err "cloudflared 候选运行版本 $actual 与目标版本 $version 不一致。"; return 1; }
+  if [ "$mode" = tofu ]; then
+    cloudflared_record_digest "$version" "$arch" "${digest,,}" || {
+      print_err '无法写入 cloudflared 摘要缓存。'; return 1;
+    }
+    print_warn "已记录 cloudflared ${version}（${arch}）的 SHA256：${digest,,}"
+  fi
 }
+
 
 install_mihomo_core() {
   local dir result=0
@@ -488,12 +509,53 @@ install_mihomo_core() {
   return "$result"
 }
 
+# 输出 "<version> <digest|空> <pin|latest|tofu>"。
+# 网络失败、无缓存摘要时都给出确定的回退路径，绝不裸装未校验二进制。
+cloudflared_resolve_target() {
+  local arch="$1" asset="$2" version expected latest cached
+  version="${CLOUDFLARED_VERSION:-${CLOUDFLARED_FALLBACK_VERSION:-}}"
+  expected="${CLOUDFLARED_SHA256_OVERRIDE:-}"
+  [ -n "$expected" ] || expected="${CLOUDFLARED_SHA256[$arch]:-}"
+  if [ "${CLOUDFLARED_CHANNEL:-pin}" != "latest" ]; then
+    printf '%s %s pin\n' "$version" "$expected"
+    return 0
+  fi
+  latest="$(cloudflared_latest_tag 2>/dev/null || true)"
+  if [ -z "$latest" ]; then
+    print_warn "无法获取 cloudflared 最新版本（网络或 git 不可用），使用固定版本 ${version}。"
+    printf '%s %s pin\n' "$version" "$expected"
+    return 0
+  fi
+  if [ "$latest" = "$version" ]; then
+    printf '%s %s pin\n' "$version" "$expected"
+    return 0
+  fi
+  cached="$(cloudflared_cached_digest "$latest" "$arch" 2>/dev/null || true)"
+  if [ -n "$cached" ]; then
+    printf '%s %s latest\n' "$latest" "$cached"
+    return 0
+  fi
+  printf '%s %s tofu\n' "$latest" ""
+}
+
 install_cloudflared_bin() {
-  local dir result=0
-  dir="$(mktemp -d)" || return 1
-  prepare_cloudflared_candidate "$dir" && install_atomic_file "$dir/cloudflared" "$CLOUDFLARED_BIN" 0755 || result=1
-  rm -rf -- "$dir" || result=1
-  return "$result"
+  local arch asset version expected mode
+  arch="$(detect_arch)" || return 1
+  asset="${CLOUDFLARED_ASSET[$arch]:-}"
+  [ -n "$asset" ] || return 1
+  read -r version expected mode < <(cloudflared_resolve_target "$arch" "$asset")
+  [[ "$version" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]] || return 1
+  case "$mode" in
+    latest)
+      print_info "cloudflared 跟随最新版：${version}（摘要取自本地 pin 缓存）"
+      ;;
+    tofu)
+      print_warn "cloudflared 新版本 ${version} 首次出现：官方不提供校验文件，安装后记录其 SHA256，后续安装强制校验。"
+      ;;
+    *)
+      ;;
+  esac
+  install_cloudflared_candidate "$version" "$expected" "$mode" "$asset"
 }
 
 install_core_value() {

@@ -1081,6 +1081,15 @@ assert_eval_true "cloudflared pin 为 2026.12.0" 'grep -qE "^CLOUDFLARED_VERSION
 assert_eq "cloudflared 固定四架构摘要" "4" "$(sed -n '/declare -A CLOUDFLARED_SHA256=(/,/^)/p' "${ROOT_DIR}/metadata/upstream.env" | grep -cE '\[(amd64|arm64|armv7|armv6)\]="[0-9a-f]{64}"')"
 assert_eval_true "月度更新脚本可执行" '[ -x "${ROOT_DIR}/scripts/update-cloudflared-pin.sh" ]'
 assert_eval_true "月度更新脚本不调用 GitHub API" '! grep -qE "api\\.github\\.com" "${ROOT_DIR}/scripts/update-cloudflared-pin.sh"'
+
+# --- cloudflared 跟随最新版通道 ---
+assert_eval_true "事务式安装走通道解析" 'sed -n "/^prepare_cloudflared_candidate()/,/^}/p" "${ROOT_DIR}/lib/install.sh" | grep -q cloudflared_resolve_target'
+assert_eval_true "cloudflared 默认通道为 latest" 'grep -qE "^CLOUDFLARED_CHANNEL=.*latest" "${ROOT_DIR}/metadata/upstream.env"'
+assert_eval_true "cloudflared 通道解析器存在" 'declare -F cloudflared_resolve_target >/dev/null'
+assert_eval_true "cloudflared pin 缓存可写可读" 'cloudflared_record_digest 2099.1.1 amd64 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa && cloudflared_cached_digest 2099.1.1 amd64 | grep -q "^aa"'
+assert_eval_true "latest 通道命中缓存摘要" 'out="$(cloudflared_latest_tag() { printf 2099.1.1; }; CLOUDFLARED_CHANNEL=latest; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; [ "$out" = "2099.1.1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa latest" ]'
+assert_eval_true "latest 新版本走 TOFU" 'out="$(cloudflared_latest_tag() { printf 2099.2.2; }; CLOUDFLARED_CHANNEL=latest; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; [ "$out" = "2099.2.2  tofu" ]'
+assert_eval_true "pin 通道不查询最新版" 'out="$(cloudflared_latest_tag() { return 1; }; CLOUDFLARED_CHANNEL=pin; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; case "$out" in *" pin") true ;; *) false ;; esac'
 assert_eval_true "README 声明月度更新要求" 'grep -q "每月至少检查一次" "${ROOT_DIR}/README.md"'
 assert_eval_true "fake-IP 地址被识别为非真实解析" 'argo_addr_is_fake_ip 198.18.1.12'
 assert_eval_false "真实地址不误判为 fake-IP" 'argo_addr_is_fake_ip 1.1.1.1'
