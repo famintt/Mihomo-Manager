@@ -4,6 +4,10 @@
 
 面向常用 mihomo 内核的管理脚本：安装核心、添加节点、生成分享链接、自动保活一体化，支持 VLESS-Vision-Reality / VLESS-XUDP-Reality / VLESS-WS-TLS / AnyTLS / VLESS-Argo / TUIC v5 / Hysteria2 / SOCKS5；并附带独立的 **MTProxy（Go mtg）** 管理脚本。
 
+## v1.3.7 cloudflared 固定版本更新到 2026.12.0
+
+`cloudflared` 固定版本从 `2026.8.3` 提升到 `2026.12.0`（四个架构 SHA256 全部重算），并新增 `scripts/update-cloudflared-pin.sh` 支持每月巡检与更新（`--check` 落后返回非零）。另修复 fake-IP DNS（198.18.0.0/15）导致无效 Argo 域名被误判为可解析的问题。
+
 ## 快速安装
 
 ```bash
@@ -246,6 +250,20 @@ tests/smoke.sh               冒烟测试
 - 安全：`set -eEuo pipefail`、`umask 077`；管理数据和 PID 文件保持私有，配置与证书仅向专用 Mihomo 账号提供必要只读权限；该账号只能写专用 data 目录。分享链接 authority 对 IPv6 正确加方括号；`build_share_link` 局部变量隔离。
 - CI：Bash 语法、发布入口 ShellCheck、离线发布攻击样例、可复现 bundle 构建、版本/摘要与 `worker.js` 一致性门禁；完整专项和真实核心验收见 [审计整改与验收记录](docs/AUDIT-REMEDIATION.md)；本轮 B1/B2 修复及恢复边界见 [SBM 升级记录](docs/AUDIT-UPGRADE-20261203.md)。
 - 上游版本见 `metadata/upstream.env`
+
+## cloudflared 版本锁定与月度更新
+
+`cloudflared` 是 Argo 节点的隧道客户端，版本与四个架构的 SHA256 固定在 `metadata/upstream.env`，安装时不查询在线 API、不跟随最新。官方 Release 不提供校验文件，摘要由本仓库首次下载时计算并固定。
+
+**每月至少检查一次**（建议每月 1 日或每次发版前）：
+
+```bash
+bash scripts/update-cloudflared-pin.sh --check   # 落后返回 1
+bash scripts/update-cloudflared-pin.sh           # 解析官方最新 tag 并更新版本与四个摘要
+bash tests/smoke.sh                              # 必须通过
+```
+
+脚本通过 `git ls-remote` 解析版本（不调用 GitHub REST/GraphQL），只走 `releases/download` 直链，下载后本地算 SHA256 写回。更新后必须提升补丁版本并重新构建发布。
 
 ## 发布流程
 

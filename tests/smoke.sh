@@ -1076,6 +1076,15 @@ else
   assert_eq "git 不是必需依赖" "ok" "ok"
 fi
 
+# --- cloudflared 固定版本与月度更新机制 ---
+assert_eval_true "cloudflared pin 为 2026.12.0" 'grep -qE "^CLOUDFLARED_VERSION=.*2026\\.12\\.0" "${ROOT_DIR}/metadata/upstream.env"'
+assert_eq "cloudflared 固定四架构摘要" "4" "$(sed -n '/declare -A CLOUDFLARED_SHA256=(/,/^)/p' "${ROOT_DIR}/metadata/upstream.env" | grep -cE '\[(amd64|arm64|armv7|armv6)\]="[0-9a-f]{64}"')"
+assert_eval_true "月度更新脚本可执行" '[ -x "${ROOT_DIR}/scripts/update-cloudflared-pin.sh" ]'
+assert_eval_true "月度更新脚本不调用 GitHub API" '! grep -qE "api\\.github\\.com" "${ROOT_DIR}/scripts/update-cloudflared-pin.sh"'
+assert_eval_true "README 声明月度更新要求" 'grep -q "每月至少检查一次" "${ROOT_DIR}/README.md"'
+assert_eval_true "fake-IP 地址被识别为非真实解析" 'argo_addr_is_fake_ip 198.18.1.12'
+assert_eval_false "真实地址不误判为 fake-IP" 'argo_addr_is_fake_ip 1.1.1.1'
+
 echo "冒烟测试结果：通过 ${PASS}，失败 ${FAIL}"
 if [ "${FAIL}" -gt 0 ]; then
   exit 1
