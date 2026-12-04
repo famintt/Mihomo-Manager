@@ -7,7 +7,7 @@ set -eEuo pipefail
 umask 077
 
 PROJECT_NAME="Mihomo 管理器"
-SCRIPT_VERSION="1.3.11"
+SCRIPT_VERSION="1.3.12"
 REPO_OWNER="famintt"
 REPO_NAME="Mihomo-Manager"
 

@@ -1100,6 +1100,11 @@ assert_eval_false "CLI 不再支持 xudp" 'grep -qi "xudp" "${ROOT_DIR}/lib/cli-
 assert_eval_false "一键安装不接受 vxpt" 'grep -q "vxpt" "${ROOT_DIR}/lib/node-auto.sh"'
 assert_eval_true "命令生成器带 curl/wget 回退" 'grep -qF "2>/dev/null || wget -qO- " "${ROOT_DIR}/interface/index.html"'
 
+# --- v1.3.12：Alpine 最小系统兼容（自动补 GNU tar、不依赖 GNU find -printf）---
+assert_eval_false "安装器不依赖 GNU find -printf" 'grep -q -- "-printf" "${ROOT_DIR}/install.sh" "${ROOT_DIR}/lib/install.sh"'
+assert_eval_true "安装器在 Alpine 自动补装运行依赖" 'grep -q "apk add --no-cache bash curl ca-certificates gzip tar" "${ROOT_DIR}/install.sh"'
+assert_eval_true "安装器检测到非 GNU tar 时自动安装" 'grep -q "补齐 Alpine 运行依赖" "${ROOT_DIR}/install.sh"'
+
 echo "冒烟测试结果：通过 ${PASS}，失败 ${FAIL}"
 if [ "${FAIL}" -gt 0 ]; then
   exit 1

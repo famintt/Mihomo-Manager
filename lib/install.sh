@@ -158,9 +158,9 @@ validate_project_candidate() {
   done
   expected="$(candidate_payload_paths "$root" | LC_ALL=C sort)" || return 1
   [ -n "$expected" ] || return 1
-  actual="$(find "$root" -mindepth 1 -type f ! -path "$root/MANIFEST.sha256" -printf '%P\n' | LC_ALL=C sort)" || return 1
+  actual="$(find "$root" -mindepth 1 -type f ! -path "$root/MANIFEST.sha256" -print | sed "s|^${root}/||" | LC_ALL=C sort)" || return 1
   [ "$actual" = "$expected" ] || { print_err "候选文件清单不完整或包含多余文件。"; return 1; }
-  actual="$(find "$root" -mindepth 1 -type d -printf '%P\n' | LC_ALL=C sort)" || return 1
+  actual="$(find "$root" -mindepth 1 -type d -print | sed "s|^${root}/||" | LC_ALL=C sort)" || return 1
   [ "$actual" = $'lib\nmetadata\nscripts' ] || return 1
   special="$(find "$root" ! -type f ! -type d -print -quit)" || return 1
   [ -z "$special" ] || return 1
