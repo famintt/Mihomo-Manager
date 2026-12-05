@@ -88,8 +88,8 @@ if validator:
     script = validator.group(0) + "\nconst cases = " + json.dumps(cases) + ";\nfor (const [args, invalid] of cases) { const error = validateSubConfig(...args); if (Boolean(error) !== invalid) { console.error(JSON.stringify({args,error,invalid})); process.exit(1); } }"
     run = subprocess.run(["node", "-e", script], capture_output=True, text=True)
     check(run.returncode == 0, "subscription validator accepts/rejects runtime contract cases")
-check('data-preset="minimal"' in HTML and 'parseBashAssignments' in HTML and 'validateForm' in HTML,
-      "presets, command backfill parser, and port validation are present")
+check('parseBashAssignments' in HTML and 'validateForm' in HTML and 'data-preset=' not in HTML,
+      "command backfill parser and port validation are present without preset bar")
 check("'permissions-policy'" in WORKER and "request.method === 'HEAD'" in WORKER and "405" in WORKER,
       "generated Worker enforces hardened headers and HEAD/405 handling")
 print(f"1..{checks}")
