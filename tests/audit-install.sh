@@ -154,10 +154,10 @@ assert_text "$WATCHDOG_TARGET" $'#!/usr/bin/env bash\n: watchdog 2.0.0'
 assert_text "$UPSTREAM_ENV" 'REPO_OWNER="famintt"'
 [ "$(<"$LIB_DIR/VERSION")" = v2.0.0 ] || fail_test 'published version absent'
 ok 'project publication updates mm, mtp, watchdog, library, and upstream within temp roots'
-# Fail new service start: every previously present project path, unit, and state file rolls back.
+# Fail new service start: exclusive paths/units/state roll back; shared mtp stays published.
 setup_live; FAIL_START_VERSION=2.0.0
 if install_project_candidate "$CANDIDATE" v2.0.0 >"${TEMP}/rollback.out" 2>&1; then fail_test 'failing candidate unexpectedly installed'; fi
-assert_text "$INSTALL_BIN" old-mm; assert_text "$MTP_BIN" old-mtp; assert_text "$WATCHDOG_TARGET" old-watchdog; assert_text "$UPSTREAM_ENV" ': old-upstream'
+assert_text "$INSTALL_BIN" old-mm; cmp -s "$MTP_BIN" "$CANDIDATE/mtp.sh" || fail_test 'shared mtp publication was rolled back'; assert_text "$WATCHDOG_TARGET" old-watchdog; assert_text "$UPSTREAM_ENV" ': old-upstream'
 assert_text "$SYSTEMD_SERVICE_FILE" old-service; assert_text "$SYSTEMD_WATCHDOG_SERVICE_FILE" old-watchdog-unit; assert_text "$SYSTEMD_WATCHDOG_TIMER_FILE" old-timer; assert_text "$CONFIG_FILE" stable-state
 [ "$(<"$LIB_DIR/VERSION")" = old-lib-version ] || fail_test 'old lib not restored'
 [ "$SERVICE_ACTIVE" = true ] || fail_test 'previously active service not restarted'

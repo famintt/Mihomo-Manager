@@ -195,9 +195,16 @@ install_snapshot_paths() {
   if command_exists crontab && crontab -l >"$txn/crontab" 2>/dev/null; then touch "$txn/had-crontab"; fi
 }
 
+install_shared_asset() {
+  # These names are shared by SBM/XM/MM, whose manager locks are independent.
+  # A snapshot is recovery evidence, never proof that the current inode is ours.
+  case "$1" in "$CLOUDFLARED_BIN"|"${MTP_BIN:-/usr/local/bin/mtp}") return 0 ;; *) return 1 ;; esac
+}
+
 install_restore_paths() {
   local txn="$1" path i=0 failed=0
   while IFS= read -r path; do
+    if install_shared_asset "$path"; then i=$((i+1)); continue; fi
     rm -rf -- "$path" || failed=1
     if [ -f "$txn/present.$i" ]; then
       mkdir -p "$(dirname "$path")" && cp -a -- "$txn/files/$i" "$path" || failed=1
@@ -727,6 +734,9 @@ install_core_verify_snapshot() {
 install_core_restore_assets() {
   local txn="$1" path i=0 tmp failed=0
   while IFS= read -r path; do
+    # Validated shared dependencies commit independently of the core. Do not
+    # erase a sibling's later publish or overwrite it with an old snapshot.
+    if install_shared_asset "$path"; then i=$((i+1)); continue; fi
     if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then failed=1; i=$((i+1)); continue; fi
     if [ -f "$txn/assets/present.$i" ]; then
       mkdir -p "$(dirname "$path")" || { failed=1; i=$((i+1)); continue; }

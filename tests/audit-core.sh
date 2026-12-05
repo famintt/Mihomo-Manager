@@ -26,6 +26,9 @@ fingerprint() {
     [ ! -d "$path" ] || printf 'DIRMODE\t%s\t%s\n' "${path#"$CASE"/}" "$(stat -c '%u:%g:%a' "$path")"
   done
   for path in "${ASSETS[@]}"; do
+    # Shared dependencies commit independently; assert their exact publication
+    # state separately instead of pretending the manager owns their old inode.
+    if [ "$path" = "$MTP_BIN" ] || [ "$path" = "$CLOUDFLARED_BIN" ]; then continue; fi
     if [ -L "$path" ]; then printf 'LINK\t%s\t%s\n' "$path" "$(readlink "$path")"
     elif [ -d "$path" ]; then
       while IFS= read -r -d '' item; do
@@ -178,13 +181,15 @@ if [ "${1:-}" = --worker ]; then
   eval "$(declare -f sanitize_permissions | sed '1s/sanitize_permissions/actual_sanitize_permissions/')"
   sanitize_permissions() { actual_sanitize_permissions || return 1; [ "$FAIL_KIND" != after-argo ]; }
   mv() {
-    local target="${*: -1}" source="${*: -2:1}"
+    local target="${*: -1}" source="${*: -2:1}" shared_publish=""
+    if [[ "$source" = *.mm-new.* ]] && { [ "$target" = "$MTP_BIN" ] || [ "$target" = "$CLOUDFLARED_BIN" ]; }; then shared_publish="$target"; fi
     if [[ "$source" = *.mm-new.* ]] && { [ "$target" = "$MIHOMO_BIN" ] || [ "$target" = "$CLOUDFLARED_BIN" ]; }; then
       [ "$(dirname "$source")" = "$(dirname "$target")" ] || { printf 'UNEXPECTED cross-filesystem-rename\n' >>"$EVENTS"; return 1; }
       printf 'atomic %s\n' "$target" >>"$EVENTS"
       if { [ "$FAIL_KIND" = publish-mihomo ] && [ "$target" = "$MIHOMO_BIN" ]; } || { [ "$FAIL_KIND" = publish-cloudflared ] && [ "$target" = "$CLOUDFLARED_BIN" ]; }; then return 1; fi
     fi
-    command mv "$@"
+    command mv "$@" || return 1
+    if [ -n "$shared_publish" ]; then printf 'shared-published %s\n' "$shared_publish" >>"$EVENTS"; fi
   }
   download_file_multi() {
     local out="$1" name
@@ -256,6 +261,8 @@ CLOUDFLARED
   fi
   if [ "$FAIL_KIND" = foreign-tune ]; then printf 'administrator-owned\n' >"$SYSCTL_D_DIR/99-mihomo-manager-net-tune.conf"; fi
   if [ "$FAIL_KIND" = symlink-tune ]; then mv "$SYSCTL_D_DIR/99-mihomo-manager-net-tune.conf" "$CASE/foreign.conf"; ln -s "$CASE/foreign.conf" "$SYSCTL_D_DIR/99-mihomo-manager-net-tune.conf"; fi
+  mkdir "$CASE/shared-before"
+  for path in "$MTP_BIN" "$CLOUDFLARED_BIN"; do [ ! -f "$path" ] || cp -p -- "$path" "$CASE/shared-before/${path##*/}"; done
   fingerprint >"$CASE/before.assets"; runtime_image >"$CASE/before.runtime"
   setup_common_traps
   if install_core; then result=0; else result=$?; fi
@@ -278,6 +285,14 @@ run_case() {
   case_paths "$TEMP/$kind-$profile"; mkdir -p "$CASE"
   bash "$SELF" --worker "$CASE" "$kind" "$profile" >"$CASE/output" 2>&1 || status=$?
   fingerprint >"$CASE/after.assets"; runtime_image >"$CASE/after.runtime"
+  for path in "$MTP_BIN" "$CLOUDFLARED_BIN"; do
+    if grep -Fxq "shared-published $path" "$EVENTS"; then
+      case "$path" in "$MTP_BIN") expected="$CASE/source/mtp.sh" ;; *) expected="$CASE/downloads/cloudflared" ;; esac
+      cmp -s "$path" "$expected" || fail_test "$kind: verified shared publication was deleted or reverted"
+    elif [ -f "$CASE/shared-before/${path##*/}" ]; then
+      cmp -s "$path" "$CASE/shared-before/${path##*/}" || fail_test "$kind: untouched shared dependency changed"
+    else [ ! -e "$path" ] || fail_test "$kind: unverified shared dependency appeared"; fi
+  done
   if grep -Fq UNEXPECTED "$EVENTS"; then fail_test "$kind: unsafe or unrelated operation"; fi
   txn="$(find "$BASE_DIR/backups" -maxdepth 1 -type d -name '.core-transaction.*' -print -quit)"
   [ -n "$txn" ] && [ "$(stat -c '%a:%u' "$txn")" = "700:$EUID" ] || fail_test "$kind: no private recovery generation"
@@ -318,7 +333,7 @@ run_case() {
         if grep -q '^atomic ' "$EVENTS"; then fail_test "$kind: binary publication preceded validation"; fi
       fi
       if [ "$profile" = active ] && grep -Eq '^(stop-argo|restart-argo)' "$EVENTS"; then fail_test "$kind: prior dependent process changed"; fi
-      ok "$kind/$profile: exact asset bytes, permissions, absence, sysctl and lifecycle restored";;
+      ok "$kind/$profile: exclusive assets/lifecycle restored; verified shared publications retained";;
   esac
   cleanup_processes "$CASE"
 }
