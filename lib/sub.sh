@@ -300,7 +300,7 @@ sub_report() {
     return 1
   fi
   expected_hash="$(tr -d '[:space:]' <"${payload}" | sha256sum | awk '{print $1}')" || { rm -f "${cfg}" "${response}"; return 1; }
-  if ! jq -e --arg hash "${expected_hash}" 'type == "object" and .ok == true and .hash == $hash and (.changed | type == "boolean") and ((.changed == false and (has("nodes") | not)) or (.nodes | type == "number" and . >= 0 and . == floor)) and (.manual | type == "boolean")' "${response}" >/dev/null 2>&1; then
+  if ! jq -es --arg hash "${expected_hash}" 'length == 1 and (.[0] | type == "object" and .ok == true and .hash == $hash and (.changed | type == "boolean") and ((.changed == false and (has("nodes") | not)) or (.nodes | type == "number" and . >= 0 and . == floor)) and (.manual | type == "boolean"))' "${response}" >/dev/null 2>&1; then
     print_err 'Worker 未确认本次上报内容（成功标志、摘要或节点回执无效）。'
     rm -f -- "${cfg}" "${response}"
     return 1

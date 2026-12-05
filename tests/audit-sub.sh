@@ -196,6 +196,11 @@ curl() {
   case " $* " in *' --proto =https '*) ;; *) return 96 ;; esac
   jq -n --arg hash "$(tr -d '[:space:]' <"$(sub_file)" | sha256sum | awk '{print $1}')" --argjson manual "${WORKER_FAKE_MANUAL:-false}" --argjson changed "${WORKER_FAKE_CHANGED:-true}" '{ok:true,hash:$hash,changed:$changed,manual:$manual} + (if $changed then {nodes:1} else {} end)' >"$output"
   [ "${WORKER_FAKE_INVALID:-0}" != 1 ] || printf '{"ok":false}' >"$output"
+  case "${WORKER_FAKE_STREAM:-single}" in
+    duplicate) local valid; valid="$(cat "$output")"; printf '%s\n%s\n' "$valid" "$valid" >"$output" ;;
+    invalid-first) local valid; valid="$(cat "$output")"; printf '%s\n%s\n' '{"ok":false}' "$valid" >"$output" ;;
+    invalid-last) printf '\n{"ok":false}\n' >>"$output" ;;
+  esac
   printf 200; printf '%s\n' "$(( $(<"$CURL_CALLS_FILE") + 1 ))" >"$CURL_CALLS_FILE"
 }
 sub_report || fail 'stubbed Worker report'
@@ -218,6 +223,17 @@ WORKER_FAKE_CHANGED=false; sub_report || fail 'unchanged Worker acknowledgement 
 sub_worker_formats "$(sub_worker_url)" | grep -F '?format=links' >/dev/null || fail 'raw Worker format missing'
 sub_worker_formats "$(sub_worker_url)" | grep -F '?format=clash&otter=1&snell=all' >/dev/null || fail 'OTTO Worker format missing'
 ok 'Worker semantic errors and manual override are explicit, raw/OTTO formats remain available'
+
+# A response is one acknowledgement, never a JSON stream whose last value wins.
+for stream in duplicate invalid-first invalid-last; do
+  SETTINGS[sub_hash]=before-multiple; SETTINGS[sub_links_hash]=before-multiple
+  printf 'previous-read-url\n' >"$(sub_url_file)"
+  WORKER_FAKE_STREAM="$stream"; reject sub_report; unset WORKER_FAKE_STREAM
+  [ "${SETTINGS[sub_hash]}" = before-multiple ] && [ "${SETTINGS[sub_links_hash]}" = before-multiple ] || fail "$stream response advanced report hashes"
+  [ "$(<"$(sub_url_file)")" = previous-read-url ] || fail "$stream response replaced report URL"
+  [ -z "$(find "$(sub_private_dir)" -maxdepth 1 -type f \( -name '.curl.*' -o -name '.response.*' \) -print -quit)" ] || fail "$stream response leaked temporary files"
+  ok "$stream JSON stream rejected without advancing successful-report state"
+done
 
 # Migration failures use independent roots so a valid prior marker cannot mask them.
 new_migration() {
