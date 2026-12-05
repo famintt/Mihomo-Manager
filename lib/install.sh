@@ -539,26 +539,6 @@ cloudflared_resolve_target() {
   printf '%s\t%s\ttofu\n' "$latest" ""
 }
 
-install_cloudflared_bin() {
-  local arch asset version expected mode
-  arch="$(detect_arch)" || return 1
-  asset="${CLOUDFLARED_ASSET[$arch]:-}"
-  [ -n "$asset" ] || return 1
-  IFS=$'\t' read -r version expected mode < <(cloudflared_resolve_target "$arch" "$asset")
-  [ -n "$mode" ] || { print_err "cloudflared 通道解析缺少模式字段（内部错误）。"; return 1; }
-  [[ "$version" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]] || return 1
-  case "$mode" in
-    latest)
-      print_info "cloudflared 跟随最新版：${version}（摘要取自本地 pin 缓存）"
-      ;;
-    tofu)
-      print_warn "cloudflared 新版本 ${version} 首次出现：官方不提供校验文件，安装后记录其 SHA256，后续安装强制校验。"
-      ;;
-    *)
-      ;;
-  esac
-  install_cloudflared_candidate "$version" "$expected" "$mode" "$asset"
-}
 
 install_core_value() {
   awk -F '\t' -v key="$2" '$1 == key {print $2; found++} END {if (found != 1) exit 1}' "$1/runtime.tsv"
