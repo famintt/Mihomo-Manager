@@ -947,6 +947,57 @@ update_stage_record() (
   jq -s --arg c "$component" --arg s "$stage" --arg t "$target" --arg e "$error" --arg at "$(date -u +%FT%TZ)" '(.[0] // {}) | .[$c+"_stage"]=$s | .[$c+"_target"]=$t | .error=$e | .updated_at=$at' "$input" >"$tmp" && chmod 0600 "$tmp" && mv -f -- "$tmp" "$file"
 )
 
+# Reclaim only verified committed generations. In-flight, rolled-back, corrupt
+# and failed-recovery journals are never automatic garbage collection targets.
+install_core_prune_history() {
+  local keep="${1:-}" root="$BASE_DIR/backups" path j i
+  local -a committed=()
+  [ -d "$root" ] && [ ! -L "$BASE_DIR" ] && [ ! -L "$root" ] && [ "$(stat -c %u "$root")" = "$EUID" ] || return 1
+  for path in "$root"/.core-transaction.*; do
+    [ -d "$path" ] && [ ! -L "$path" ] && [ "$(stat -c '%u:%a' "$path")" = "$EUID:700" ] || continue
+    [ "$path" != "${_CORE_TRANSACTION_DIR:-}" ] && [ "$path" != "${_CORE_RECOVERY_FAILED_DIR:-}" ] || continue
+    [ -f "$path/status" ] && [ ! -L "$path/status" ] && [ "$(cat "$path/status")" = committed ] || continue
+    [ -f "$path/.ready" ] && [ ! -L "$path/.ready" ] || continue
+    if ! install_core_verify_snapshot "$path"; then print_warn "已提交旧代校验失败，保留恢复材料：$path"; continue; fi
+    j=${#committed[@]}
+    while [ "$j" -gt 0 ]; do
+      [ "$path" = "$keep" ] || { [ "${committed[$((j-1))]}" != "$keep" ] && [ "$path/status" -nt "${committed[$((j-1))]}/status" ]; } || break
+      committed[j]="${committed[$((j-1))]}"; j=$((j-1))
+    done
+    committed[j]="$path"
+  done
+  for ((i=1; i<${#committed[@]}; i++)); do
+    rm -rf -- "${committed[$i]}" || return 1
+    print_info "已清理更早的已提交核心旧代：${committed[$i]}"
+  done
+  return 0
+}
+
+install_core_space_check() {
+  local root="$BASE_DIR/backups" path size total=0 available required core=32768 tunnel=65536
+  # Snapshot sources only: never count backups recursively into the next backup.
+  for path in "$LIB_DIR" "$INSTALL_BIN" "${MTP_BIN:-/usr/local/bin/mtp}" "$WATCHDOG_TARGET" "$UPSTREAM_ENV" "$SYSTEMD_SERVICE_FILE" "$SYSTEMD_WATCHDOG_SERVICE_FILE" "$SYSTEMD_WATCHDOG_TIMER_FILE" "$OPENRC_SERVICE_FILE" "$MIHOMO_BIN" "$CLOUDFLARED_BIN" "$NODES_FILE" "$SECRETS_FILE" "$CONFIG_FILE" "$SETTING_FILE" "$CERT_DIR"; do
+    [ -e "$path" ] || continue
+    size="$(du -sk "$path")" || return 1; size="${size%%[[:space:]]*}"
+    [[ "$size" =~ ^[0-9]+$ ]] || return 1
+    total=$((total + size))
+    if [ "$path" = "$MIHOMO_BIN" ] && [ "$size" -gt "$core" ]; then core="$size"; fi
+    if [ "$path" = "$CLOUDFLARED_BIN" ] && [ "$size" -gt "$tunnel" ]; then tunnel="$size"; fi
+  done
+  # gzip + executable candidate + same-directory atomic publication; cloudflared
+  # is uncompressed. Floors cover first install without an existing executable.
+  total=$((total + core * 3))
+  if argo_required; then total=$((total + tunnel * 2)); fi
+  available="$(df -Pk "$root" | awk 'NR == 2 {print $4}')" || return 1
+  [[ "$available" =~ ^[0-9]+$ ]] || { print_err "无法读取核心更新可用空间：$root"; return 1; }
+  required=$((total + total / 10 + 16384))
+  if [ "$available" -lt "$required" ]; then
+    print_err "核心更新空间不足：$root 估算需要至少 ${required}KiB，可用 ${available}KiB；尚未停止服务。未完成恢复材料不会自动删除。"
+    return 1
+  fi
+  return 0
+}
+
 install_core() {
   local acquired=false txn="" failed=0 old_defer="${MM_DEFER_WATCHDOG_ENABLE-}"
   [ -z "${_AUTO_ROLLBACK_DIR:-}${_CORE_TRANSACTION_DIR:-}${_CORE_RECOVERY_FAILED_DIR:-}" ] || { print_err '存在未提交或未完整恢复的事务，拒绝安装。'; return 1; }
@@ -954,6 +1005,7 @@ install_core() {
   if [ "${LOCK_HELD:-false}" != true ] || [ "${LOCK_OWNER_PID:-}" != "$BASHPID" ]; then acquire_lock || return 1; acquired=true; fi
   if [ -L "$BASE_DIR" ] || [ -L "$BASE_DIR/backups" ]; then [ "$acquired" != true ] || release_lock; return 1; fi
   mkdir -p "$BASE_DIR/backups" || { [ "$acquired" != true ] || release_lock; return 1; }
+  if ! install_core_prune_history || ! install_core_space_check; then [ "$acquired" != true ] || release_lock; return 1; fi
   update_stage_record core preparing || { [ "$acquired" != true ] || release_lock; return 1; }
   txn="$(mktemp -d "$BASE_DIR/backups/.core-transaction.XXXXXX")" || { [ "$acquired" != true ] || release_lock; return 1; }
   chmod 0700 "$txn" || { [ "$acquired" != true ] || release_lock; return 1; }
@@ -964,6 +1016,7 @@ install_core() {
     unset NET_TUNE_RUNTIME_SNAPSHOT_DIR
     print_info "核心旧代恢复材料已保留：$txn"
     update_stage_record core complete || failed=1
+    install_core_prune_history "$txn" || { print_warn "已完成核心更新，但已提交历史回收失败；保留材料。"; failed=1; }
   else
     failed=1
     install_core_rollback || failed=1
