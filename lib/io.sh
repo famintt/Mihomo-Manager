@@ -3,53 +3,52 @@ set -eEuo pipefail
 
 umask 077
 
-download_file() {
-  local url="$1" out="$2"
-  local budget="${MM_DOWNLOAD_TIMEOUT:-300}" low_time="${MM_DOWNLOAD_LOW_SPEED_TIME:-30}"
-  local low_limit="${MM_DOWNLOAD_LOW_SPEED_LIMIT:-1024}" started="$SECONDS" remaining status
-  # One source has one wall-clock budget, including retries and curl -> wget fallback.
-  if ! [[ "$budget" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$budget" -gt 86400 ] ||
-     ! [[ "$low_time" =~ ^[1-9][0-9]{0,3}$ ]] || [ "$low_time" -gt 3600 ] ||
-     ! [[ "$low_limit" =~ ^[1-9][0-9]{0,8}$ ]]; then
-    print_err "下载时限/低速阈值必须为范围内的正整数。"
-    return 1
-  fi
-  if ! command_exists timeout; then
-    print_err "缺少 timeout（coreutils），无法保证下载总时限。"
-    return 1
-  fi
-  if command_exists curl; then
-    if timeout -k 5 "$budget" curl -fsSL --retry 3 --retry-max-time "$budget" \
-      --connect-timeout 10 --max-time "$budget" --speed-time "$low_time" \
-      --speed-limit "$low_limit" "$url" -o "$out"; then return 0
-    else status=$?; fi
-    print_warn "curl 下载失败（退出码 $status），检查剩余预算后尝试 wget。"
-  fi
-  remaining=$((budget - (SECONDS - started)))
-  if [ "$remaining" -le 0 ]; then
-    print_err "下载超过总时限 ${budget}s。"
-    return 1
-  fi
-  if command_exists wget; then
-    if timeout -k 5 "$remaining" wget -qO "$out" --tries=3 --timeout=30 "$url"; then return 0
-    else status=$?; fi
-    print_err "wget 下载失败或超时（退出码 $status）。"
-  else
-    print_err "没有可用的下载工具（需要 curl 或 wget）。"
-  fi
+download_budget_valid() {
+  local budget="${MM_DOWNLOAD_TIMEOUT:-300}" low_time="${MM_DOWNLOAD_LOW_SPEED_TIME:-30}" low_limit="${MM_DOWNLOAD_LOW_SPEED_LIMIT:-1024}"
+  [[ "$budget" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$budget" -le 86400 ] &&
+    [[ "$low_time" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$low_time" -le 3600 ] &&
+    [[ "$low_limit" =~ ^[1-9][0-9]{0,8}$ ]] || { print_err "下载预算/低速阈值无效。"; return 1; }
+  command_exists timeout || { print_err "缺少 timeout，无法保证下载总时限。"; return 1; }
+  command_exists curl || command_exists wget || { print_err "需要 curl 或 wget。"; return 1; }
+}
+
+# deadline is shared across tools, retries and every mirror in one operation.
+download_file_until() {
+  local url="$1" out="$2" deadline="$3" remaining tool
+  for tool in curl wget; do
+    command_exists "$tool" || continue
+    remaining=$((deadline - SECONDS))
+    [ "$remaining" -gt 0 ] || return 1
+    if [ "$tool" = curl ]; then
+      if timeout -k 2 "$remaining" curl -fsSL --retry 3 --retry-max-time "$remaining" \
+        --connect-timeout 10 --max-time "$remaining" --speed-time "${MM_DOWNLOAD_LOW_SPEED_TIME:-30}" \
+        --speed-limit "${MM_DOWNLOAD_LOW_SPEED_LIMIT:-1024}" "$url" -o "$out"; then return 0; fi
+    elif timeout -k 2 "$remaining" wget -qO "$out" --tries=3 --timeout=30 "$url"; then return 0
+    fi
+  done
   return 1
 }
 
+download_file() {
+  download_file_multi "$2" "$1"
+}
+
 download_file_multi() {
-  local out="$1"
+  local out="$1" tmp deadline url
   shift
-  local url
+  download_budget_valid || return 1
+  deadline=$((SECONDS + ${MM_DOWNLOAD_TIMEOUT:-300}))
+  tmp="$(mktemp "${out}.download.XXXXXX")" || return 1
   for url in "$@"; do
     [ -n "${url}" ] || continue
-    if download_file "${url}" "${out}"; then
+    if download_file_until "$url" "$tmp" "$deadline"; then
+      if ! mv -f -- "$tmp" "$out"; then rm -f -- "$tmp"; return 1; fi
       return 0
     fi
+    [ "$SECONDS" -lt "$deadline" ] || break
   done
+  rm -f -- "$tmp"
+  print_err "下载失败或已耗尽整次操作预算（${MM_DOWNLOAD_TIMEOUT:-300}s）。"
   return 1
 }
 

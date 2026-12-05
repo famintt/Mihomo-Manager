@@ -14,7 +14,7 @@ print_warn() { printf '%s\n' "$*" >&2; }
 command_exists() { command -v "$1" >/dev/null 2>&1; }
 MODE=success
 timeout() {
-  [ "$1" = -k ] && [ "$2" = 5 ] || return 91
+  [ "$1" = -k ] && [ "$2" = 2 ] || return 91
   printf '%s\n' "$3" >>"$TMP/budgets"
   shift 3
   "$@"
@@ -23,6 +23,7 @@ curl() {
   printf '%s\n' curl >>"$TMP/calls"
   printf '%s\n' "$@" >"$TMP/curl.args"
   case "$MODE" in
+    mirrors) case "$*" in *first.invalid*) SECONDS=$((SECONDS + 2)); return 22 ;; esac ;;
     fallback) SECONDS=$((SECONDS + 2)); return 22 ;;
     exhausted) SECONDS=$((SECONDS + 6)); return 28 ;;
   esac
@@ -35,6 +36,7 @@ curl() {
 wget() {
   printf '%s\n' wget >>"$TMP/calls"
   [ "$1" = -qO ] || return 93
+  if [ "$MODE" = mirrors ] && [[ "$*" = *first.invalid* ]]; then SECONDS=$((SECONDS + 1)); return 1; fi
   printf 'fallback fixture\n' >"$2"
 }
 reset_logs() { : >"$TMP/calls"; : >"$TMP/budgets"; }
@@ -55,6 +57,13 @@ MODE=exhausted
 if (MM_DOWNLOAD_TIMEOUT=5 download_file https://fixture.invalid/c "$TMP/out") 2>"$TMP/expected.err"; then fail 'exhausted budget succeeded'; fi
 [ "$(<"$TMP/calls")" = curl ] || fail 'exhausted source still started wget'
 ok 'exhausted source cannot begin another download attempt'
+[ "$(<"$TMP/out")" = 'fallback fixture' ] || fail 'failed download replaced the previous output'
+reset_logs
+MODE=mirrors
+(MM_DOWNLOAD_TIMEOUT=5 download_file_multi "$TMP/out" https://first.invalid/a https://second.invalid/b)
+mapfile -t budgets <"$TMP/budgets"
+[ "${#budgets[@]}" = 3 ] && [ "${budgets[0]}" = 5 ] && [ "${budgets[1]}" -le 3 ] && [ "${budgets[2]}" -le 2 ] || fail 'mirror reset the operation deadline'
+ok 'mirrors and tools share one deadline and failed operations preserve old output'
 MODE=success
 for variable in MM_DOWNLOAD_TIMEOUT MM_DOWNLOAD_LOW_SPEED_TIME MM_DOWNLOAD_LOW_SPEED_LIMIT; do
   for invalid in 0 -1 01 nope '1;touch injected'; do

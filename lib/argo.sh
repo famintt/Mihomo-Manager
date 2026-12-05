@@ -391,16 +391,26 @@ cloudflared_cached_digest() {
 
 # 记录摘要（同一 version+arch 覆盖，其他行保留）。
 cloudflared_record_digest() {
-  local version="$1" arch="$2" digest="$3" file tmp
-  file="$(cloudflared_pin_cache_file)"
-  mkdir -p "$(dirname "$file")" 2>/dev/null || return 1
-  tmp="$(mktemp)" || return 1
-  if [ -r "$file" ]; then
-    grep -v "^digest $version $arch " "$file" >"$tmp" 2>/dev/null || true
+  local version="$1" arch="$2" digest="$3" file tmp directory
+  [[ "$version" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]] || return 1
+  case "$arch" in amd64|arm64|armv7|armv6) ;; *) return 1 ;; esac
+  [[ "$digest" =~ ^[a-fA-F0-9]{64}$ ]] || return 1
+  file="$(cloudflared_pin_cache_file)" || return 1
+  [ -n "$file" ] && [ ! -L "$file" ] || return 1
+  directory="$(dirname "$file")" || return 1
+  mkdir -p "$directory" || return 1
+  tmp="$(mktemp "$directory/.cloudflared-pin.XXXXXX")" || return 1
+  if [ -e "$file" ]; then
+    if [ ! -f "$file" ] || [ ! -r "$file" ] ||
+       ! awk -v v="$version" -v a="$arch" '!($1 == "digest" && $2 == v && $3 == a)' "$file" >"$tmp"; then
+      rm -f -- "$tmp"; return 1
+    fi
   fi
-  printf 'digest %s %s %s\n' "$version" "$arch" "$digest" >>"$tmp"
-  chmod 0644 "$tmp" 2>/dev/null || true
-  mv -f "$tmp" "$file"
+  if ! printf 'digest %s %s %s\n' "$version" "$arch" "$digest" >>"$tmp" ||
+     ! chmod 0644 "$tmp" || ! mv -f -- "$tmp" "$file"; then
+    rm -f -- "$tmp"; return 1
+  fi
+  return 0
 }
 
 cloudflared_installed_version() {
@@ -453,7 +463,7 @@ argo_spawn() {
   local file="$1" log="$2" mem
   shift 2
   mem="${GOMEMLIMIT:-}"
-  if [ -z "${mem}" ]; then mem="$(go_mem_limit_value)" || return 1; fi
+  if [ -z "${mem}" ]; then mem="$(go_mem_limit_value argo)" || return 1; fi
   if [ -n "${mem}" ]; then
     GOMEMLIMIT="${mem}" managed_spawn "${file}" "${log}" "${CLOUDFLARED_BIN}" "$@"
   else

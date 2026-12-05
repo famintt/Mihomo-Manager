@@ -91,7 +91,15 @@ sub_report_lock_release() {
   fi
   SUB_REPORT_LOCK_HELD=0
 }
-substore_last_uploaded_file() { printf '%s/last-uploaded.txt' "$(sub_report_dir)"; }
+substore_last_uploaded_file() {
+  local base api name="${1:?subscription/source name required}" key
+  base="$(substore_base)" || return 1
+  api="$(substore_api)" || return 1
+  key="$(printf '%s\0%s\0%s\0' "$base" "$api" "$name" | sha256sum)" || return 1
+  key="${key%% *}"
+  [[ "$key" =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s/last-uploaded-%s.txt' "$(sub_report_dir)" "$key"
+}
 substore_shared_name() {
   local name
   name="$(manager_env_or_setting sub_shared_name '')"
@@ -164,18 +172,14 @@ sub_sub_from_list() {
 }
 # 校验失败时打印可读差异摘要（仅节点名，不泄露 token）。
 print_verify_diff() {
-  local response_file="$1" expected_file="$2" name="$3"
   local decoded
   decoded="$(mktemp)" || return 0
-  if sub_remote_content "$response_file" "$name" >"$decoded" 2>/dev/null; then
-    print_warn '校验失败：远端内容与期望不一致，以下为差异摘要（< 远端 / > 本机期望）：'
-    diff -u --label remote --label expected "$decoded" "$expected_file" 2>/dev/null | head -n 40 >&2 || true
+  if sub_remote_content "$1" "${3:-}" >"$decoded" 2>/dev/null; then
+    print_warn '校验失败：远端与期望文本不一致。原始链接可能含凭据，终端不输出内容差异。'
   else
-    print_warn '校验失败：远端响应无法通过订阅内容解析（可能 CDN 缓存了错误响应或订阅名不匹配）。'
-    head -c 300 "$response_file" >&2 2>/dev/null || true
-    printf '\n' >&2
+    print_warn '校验失败：远端响应无法通过订阅内容解析。终端不输出响应正文。'
   fi
-  rm -f "$decoded"
+  rm -f -- "$decoded"
   return 0
 }
 # 验证完整合并结果（含他机行及顺序），不是只检查本机存在。
@@ -193,121 +197,26 @@ sub_verify_remote() {
   return "$result"
 }
 
-# 百分号按字节还原 UTF-8，不把 + 当空格、不执行输入。
-# 无效编码/控制字符不产生身份，宁可保留旧节点也不能模糊删除第三方。
-sub_decode_node_name() {
-  local input="$1" output='' char hex
-  while [ -n "$input" ]; do
-    char="${input:0:1}"; input="${input:1}"
-    if [ "$char" = '%' ]; then
-      hex="${input:0:2}"
-      [[ "$hex" =~ ^[[:xdigit:]]{2}$ ]] || return 1
-      [ "$hex" != 00 ] || return 1
-      printf -v char '%b' "\x$hex"
-      input="${input:2}"
-    fi
-    [[ "$char" != [[:cntrl:]] ]] || return 1
-    output+="$char"
-  done
-  [ -n "$output" ] || return 1
-  printf '%s' "$output"
-}
-# 仅直连 literal IP+端口作 endpoint 身份；域名永不作 VPS 身份。
-# WS/gRPC/XHTTP 等可能共用 CDN IP，保守地仅用完整节点名。
-sub_node_identity() {
-  local line="$1" rest authority host port query octet part compressed groups
-  local -a query_parts ipv6_groups
-  SUB_NODE_NAME=''; SUB_NODE_ENDPOINT=''
-  [[ "$line" =~ ^(vless|trojan|hysteria2|hy2|tuic|anytls|ss|socks5?):// ]] || return 0
-  if [[ "$line" == *'#'* ]]; then
-    SUB_NODE_NAME="$(sub_decode_node_name "${line#*#}" 2>/dev/null)" || SUB_NODE_NAME=''
-  fi
-  rest="${line#*://}"; rest="${rest%%#*}"
-  query=''
-  [[ "$rest" != *'?'* ]] || query="${rest#*\?}"
-  # 编码参数、重复 type 或 plugin/transport 等含糊情况不猜测直连身份。
-  [[ "$query" != *'%'* ]] || return 0
-  IFS='&' read -r -a query_parts <<<"$query"
-  for part in "${query_parts[@]}"; do
-    case "$part" in
-      type=tcp) ;;
-      type=* | host=* | plugin=* | transport=* | network=*) return 0 ;;
-    esac
-  done
-  authority="${rest%%\?*}"; authority="${authority%%/*}"; authority="${authority##*@}"
-  if [[ "$authority" =~ ^\[([0-9a-fA-F:]+)\]:([0-9]+)$ ]]; then
-    host="${BASH_REMATCH[1],,}"; port="${BASH_REMATCH[2]}"
-    # 纯十六进制 IPv6；嵌入 IPv4/zone id 保守不匹配，不做 DNS。
-    [[ "$host" == *:* && "$host" != *:::* ]] || return 0
-    compressed=0
-    if [[ "$host" == *::* ]]; then
-      compressed=1; part="${host#*::}"
-      [[ "$part" != *::* ]] || return 0
-    else
-      [[ "$host" != :* && "$host" != *: ]] || return 0
-    fi
-    IFS=: read -r -a ipv6_groups <<<"$host"
-    groups=0
-    for part in "${ipv6_groups[@]}"; do
-      [ -n "$part" ] || continue
-      [ "${#part}" -le 4 ] || return 0
-      groups=$((groups + 1))
-    done
-    if [ "$compressed" = 1 ]; then [ "$groups" -lt 8 ] || return 0
-    else [ "$groups" = 8 ] || return 0; fi
-  elif [[ "$authority" =~ ^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+):([0-9]+)$ ]]; then
-    host="${BASH_REMATCH[1]}"; port="${BASH_REMATCH[2]}"
-    local -a octets
-    IFS=. read -r -a octets <<<"$host"
-    for octet in "${octets[@]}"; do
-      [ "${#octet}" -le 3 ] && [ "$((10#$octet))" -le 255 ] || return 0
-    done
-  else return 0; fi
-  [ "${#port}" -le 5 ] && [ "$((10#$port))" -ge 1 ] && [ "$((10#$port))" -le 65535 ] || return 0
-  SUB_NODE_ENDPOINT="$host:$((10#$port))"
-}
+# 只使用该目标上次成功上传的精确文本证明所有权；名称/端点不能证明归属。
 sub_merge_lines() {
-  # $1 remote, $2 local snapshot, $3 previous successful local snapshot.
-  local line SUB_NODE_NAME SUB_NODE_ENDPOINT
-  local -A previous=() names=() endpoints=() new_lines=() name_endpoints=()
+  local line
+  local -A previous=() new_lines=()
   [ -r "$1" ] && [ -r "$2" ] || return 1
   if [ -e "$3" ]; then
-    [ -r "$3" ] || return 1
+    [ -f "$3" ] && [ -r "$3" ] && [ ! -L "$3" ] || return 1
     while IFS= read -r line || [ -n "$line" ]; do
-      line="${line%$'\r'}"; [ -n "$line" ] || continue
-      previous["$line"]=1
+      line="${line%$'\r'}"; [ -z "$line" ] || previous["$line"]=1
     done <"$3"
   fi
   while IFS= read -r line || [ -n "$line" ]; do
-    line="${line%$'\r'}"; [ -n "$line" ] || continue
-    new_lines["$line"]=1
-    sub_node_identity "$line"
-    [ -z "$SUB_NODE_NAME" ] || names["$SUB_NODE_NAME"]=1
-    if [ -n "$SUB_NODE_ENDPOINT" ]; then
-      endpoints["$SUB_NODE_ENDPOINT"]=1
-      # 同名节点可能来自不同机器；记住本机直连端点以便区分。
-      [ -z "$SUB_NODE_NAME" ] || name_endpoints["$SUB_NODE_NAME"]="$SUB_NODE_ENDPOINT"
-    fi
+    line="${line%$'\r'}"; [ -z "$line" ] || new_lines["$line"]=1
   done <"$2"
   [ "${#new_lines[@]}" -gt 0 ] || return 1
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line%$'\r'}"; [ -n "$line" ] || continue
     [ -z "${previous[$line]:-}" ] && [ -z "${new_lines[$line]:-}" ] || continue
-    sub_node_identity "$line"
-    # 直连端点相同 = 同一台机器的旧行，删掉后由本机新行替换。
-    if [ -n "$SUB_NODE_ENDPOINT" ] && [ -n "${endpoints[$SUB_NODE_ENDPOINT]:-}" ]; then continue; fi
-    # 仅名字相同不足以判定为他机旧行：共享订阅里多台 VPS 常用相同节点名。
-    # 两边都能确定直连端点且不同 → 另一台机器的节点，保留。
-    if [ -n "$SUB_NODE_NAME" ] && [ -n "${names[$SUB_NODE_NAME]:-}" ]; then
-      local local_endpoint="${name_endpoints[$SUB_NODE_NAME]:-}"
-      if [ -z "$local_endpoint" ] || [ -z "$SUB_NODE_ENDPOINT" ] ||
-         [ "$local_endpoint" = "$SUB_NODE_ENDPOINT" ]; then
-        continue
-      fi
-    fi
     printf '%s\n' "$line"
   done <"$1"
-  # 本机去重后追加在末尾；他机重复行也原样保留。
   awk 'length($0) { sub(/\r$/, ""); if (length($0) && !seen[$0]++) print }' "$2"
 }
 # 每次 HTTP 尝试上限 1..600 秒，连接上限 1..120 秒；拒绝小数/符号/前导零和溢出。
@@ -379,7 +288,12 @@ sub_dedup_retry() {
 }
 # 子 shell 隔离清理 trap；失败不得写成功状态/hash。
 sub_report_substore_upload() (
-  local name="$1" shared="$2" base token file work status method hash url attempt verified=0
+  local name="$1" shared="$2" base token file work status method hash url previous attempt verified=0
+  if [ "$shared" = 1 ]; then
+    print_err '后端未提供经验证的原子条件写入；共享全量覆盖已禁用，请每机器单独 source/订阅并服务端聚合。'
+    return 1
+  fi
+  previous="$(substore_last_uploaded_file "$name")" || return 1
   base="$(substore_base)" || { print_err 'Sub-Store 缺少后端地址。'; return 1; }
   command_exists curl && command_exists jq || { print_err 'Sub-Store 上报需要 curl 和 jq。'; return 1; }
   sub_load_http_timeouts || return 1
@@ -428,7 +342,7 @@ sub_report_substore_upload() (
       print_err "读取远端订阅失败（HTTP $status，列表 HTTP $list_status），放弃写入。"; return 1
     fi
   fi
-  sub_merge_lines "$work/remote" "$work/local" "$(substore_last_uploaded_file)" >"$work/merged" || {
+  sub_merge_lines "$work/remote" "$work/local" "$previous" >"$work/merged" || {
     print_err '合并订阅失败，放弃写入。'; return 1;
   }
   sub_write_payload "$name" "$work/merged" "$work/payload" || return 1
@@ -438,7 +352,7 @@ sub_report_substore_upload() (
   if [ "$status" != 000 ] && [ "$method" = POST ] && sub_response_error "$work/response" DUPLICATE_KEY; then
     print_warn '订阅已存在，重新读取并合并后 PATCH。'
     status="$(sub_dedup_retry "$name" "$work/header" "$work/response" "$work/merged" \
-      "$work/local" "$(substore_last_uploaded_file)" "$work/remote" "$work/payload")" || {
+      "$work/local" "$previous" "$work/remote" "$work/payload")" || {
       print_err '重复创建后的重读/合并/更新失败。'; return 1;
     }
   fi
@@ -472,8 +386,8 @@ sub_report_substore_upload() (
   else
     url="$base/download/$(url_encode "$name")"
   fi
-  cp -- "$work/local" "$(substore_last_uploaded_file)" || return 1
-  chmod 600 "$(substore_last_uploaded_file)" || return 1
+  cp -- "$work/local" "$previous" || return 1
+  chmod 600 "$previous" || return 1
   printf '%s\n' "$url" >"$(sub_url_file)" || return 1
   chmod 600 "$(sub_url_file)" || return 1
   set_setting sub_url "$url" && set_setting sub_hash "$hash" && set_setting sub_links_hash "$hash" || return 1
@@ -503,7 +417,12 @@ substore_native_target() {
 # 它的 local source API 是 /api/sources/:name，下载链接由 /api/link/source/:name 生成，
 # 不存在官方 Sub-Store 的 /api/sub/:name 与 /download/:name?target=。
 sub_report_substore_native_upload() (
-  local name="$1" shared="$2" base token file work status method hash url attempt verified=0
+  local name="$1" shared="$2" base token file work status method hash url previous attempt verified=0
+  if [ "$shared" = 1 ]; then
+    print_err '后端未提供经验证的原子条件写入；共享全量覆盖已禁用，请每机器单独 source/订阅并服务端聚合。'
+    return 1
+  fi
+  previous="$(substore_last_uploaded_file "$name")" || return 1
   base="$(substore_base)" || { print_err 'Sub-Store 缺少后端地址。'; return 1; }
   command_exists curl && command_exists jq || { print_err 'Sub-Store 上报需要 curl 和 jq。'; return 1; }
   sub_load_http_timeouts || return 1
@@ -530,7 +449,7 @@ sub_report_substore_native_upload() (
   else
     print_err "读取 Sub-Store source 失败（HTTP $status），放弃写入。"; return 1
   fi
-  sub_merge_lines "$work/remote" "$work/local" "$(substore_last_uploaded_file)" >"$work/merged" || {
+  sub_merge_lines "$work/remote" "$work/local" "$previous" >"$work/merged" || {
     print_err '合并订阅失败，放弃写入。'; return 1;
   }
   if [ "$method" = POST ]; then
@@ -546,7 +465,7 @@ sub_report_substore_native_upload() (
     status="$(sub_http GET "$base/api/sources/$(url_encode "$name")" "$work/header" "$work/response")" || status=000
     [ "$status" = 200 ] || { print_err 'source 已存在但读取失败，放弃写入。'; return 1; }
     jq -er 'select(.status == "success") | .data.content' "$work/response" >"$work/remote" 2>/dev/null || return 1
-    sub_merge_lines "$work/remote" "$work/local" "$(substore_last_uploaded_file)" >"$work/merged" || return 1
+    sub_merge_lines "$work/remote" "$work/local" "$previous" >"$work/merged" || return 1
     jq -n --rawfile content "$work/merged" '{content:$content}' >"$work/payload" || return 1
     status="$(sub_http PATCH "$base/api/sources/$(url_encode "$name")" "$work/header" "$work/response" "$work/payload")" || status=000
   fi
@@ -580,8 +499,8 @@ sub_report_substore_native_upload() (
     print_err "生成 Sub-Store 下载链接失败（HTTP $status）。"; return 1;
   }
   [ -n "$url" ] || return 1
-  cp -- "$work/local" "$(substore_last_uploaded_file)" || return 1
-  chmod 600 "$(substore_last_uploaded_file)" || return 1
+  cp -- "$work/local" "$previous" || return 1
+  chmod 600 "$previous" || return 1
   printf '%s\n' "$url" >"$(sub_url_file)" || return 1
   chmod 600 "$(sub_url_file)" || return 1
   set_setting sub_url "$url" && set_setting sub_hash "$hash" && set_setting sub_links_hash "$hash" || return 1

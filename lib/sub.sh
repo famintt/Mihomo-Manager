@@ -98,6 +98,8 @@ sub_machine() {
     machine="$(printf '%s' "${machine}" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
     machine="${machine:0:64}"; [ -n "${machine}" ] || machine=node
   fi
+  # ASCII case normalization is stable; do not rewrite punctuation into a colliding ID.
+  machine="${machine,,}"
   [[ "${machine}" =~ ^[a-z0-9][a-z0-9_-]{0,63}$ ]] || return 1
   printf '%s' "${machine}"
 }

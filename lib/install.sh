@@ -459,19 +459,23 @@ prepare_mihomo_candidate() {
 }
 
 prepare_cloudflared_candidate() {
-  local dir="$1" arch asset expected version output actual mode digest
+  local dir="$1" arch asset expected version output actual mode digest resolved
   local -a urls=()
   arch="$(detect_arch)" || { print_err '不支持当前 CPU 架构。'; return 1; }
   asset="${CLOUDFLARED_ASSET[$arch]:-}"
   [ -n "$asset" ] || { print_err '未配置当前架构的 cloudflared 资产。'; return 1; }
-  IFS='|' read -r version expected mode < <(cloudflared_resolve_target "$arch" "$asset")
+  resolved="$(cloudflared_resolve_target "$arch" "$asset")" || return 1
+  [[ "$resolved" != *$'\n'* && "$resolved" =~ ^[^|]+\|[^|]*\|[^|]+$ ]] || {
+    print_err 'cloudflared 解析结果字段数量无效。'; return 1;
+  }
+  IFS='|' read -r version expected mode <<<"$resolved"
   [ -n "$mode" ] || { print_err "cloudflared 通道解析缺少模式字段（内部错误）。"; return 1; }
   [[ "$version" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ && "$asset" =~ ^[A-Za-z0-9._-]+$ ]] || {
     print_err 'cloudflared 版本或资产名无效。'; return 1;
   }
   case "$mode" in
     tofu)
-      [ "${CLOUDFLARED_ALLOW_TOFU:-1}" = 1 ] || { print_err 'cloudflared 新版本尚无可信摘要，且 CLOUDFLARED_ALLOW_TOFU=0。'; return 1; }
+      [ "${CLOUDFLARED_ALLOW_TOFU:-0}" = 1 ] || { print_err 'cloudflared 新版本尚无可信摘要，且 CLOUDFLARED_ALLOW_TOFU=0。'; return 1; }
       ;;
     pin|latest|sha256)
       [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || {
@@ -509,6 +513,18 @@ prepare_cloudflared_candidate() {
   fi
 }
 
+# Dependency preparation commits before node state changes. Existing tunnels keep
+# their old executable inode when the verified candidate is atomically published.
+ensure_cloudflared_ready() {
+  local dir result=0
+  ensure_dependencies || return 1
+  dir="$(mktemp -d)" || return 1
+  if ! prepare_cloudflared_candidate "$dir" ||
+    ! install_atomic_file "$dir/cloudflared" "$CLOUDFLARED_BIN" 0755; then result=1; fi
+  rm -rf -- "$dir" || result=1
+  return "$result"
+}
+
 
 install_mihomo_core() {
   local dir result=0
@@ -522,30 +538,32 @@ install_mihomo_core() {
 # 必须用非空白分隔符：TAB 属于 IFS 空白，连续两个 TAB 会像空格一样被折叠，空摘要仍会被吞掉。
 # 网络失败、无缓存摘要时都给出确定的回退路径，绝不裸装未校验二进制。
 cloudflared_resolve_target() {
-  local arch="$1" asset="$2" version expected latest cached
+  local arch="$1" asset="$2" version expected latest cached channel allow
+  channel="${CLOUDFLARED_CHANNEL:-pin}"
+  allow="${CLOUDFLARED_ALLOW_TOFU:-0}"
+  case "$channel" in pin|latest) ;; *) print_err 'cloudflared 通道必须为 pin 或 latest。'; return 1 ;; esac
+  case "$allow" in 0|1) ;; *) print_err 'CLOUDFLARED_ALLOW_TOFU 必须为 0 或 1。'; return 1 ;; esac
   version="${CLOUDFLARED_VERSION:-${CLOUDFLARED_FALLBACK_VERSION:-}}"
-  expected="${CLOUDFLARED_SHA256_OVERRIDE:-}"
-  [ -n "$expected" ] || expected="${CLOUDFLARED_SHA256[$arch]:-}"
-  if [ "${CLOUDFLARED_CHANNEL:-pin}" != "latest" ]; then
-    printf '%s|%s|pin\n' "$version" "$expected"
-    return 0
-  fi
+  expected="${CLOUDFLARED_SHA256_OVERRIDE:-${CLOUDFLARED_SHA256[$arch]:-}}"
+  [[ "$version" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ && "$expected" =~ ^[0-9a-f]{64}$ &&
+     "$asset" =~ ^[A-Za-z0-9._-]+$ ]] || { print_err 'cloudflared 固定版本元数据无效。'; return 1; }
+  if [ "$channel" = pin ]; then printf '%s|%s|pin\n' "$version" "$expected"; return 0; fi
   latest="$(cloudflared_latest_tag 2>/dev/null || true)"
-  if [ -z "$latest" ]; then
-    print_warn "无法获取 cloudflared 最新版本（网络或 git 不可用），使用固定版本 ${version}。"
-    printf '%s|%s|pin\n' "$version" "$expected"
-    return 0
+  if [[ ! "$latest" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]] || [ "$latest" = "$version" ]; then
+    printf '%s|%s|pin\n' "$version" "$expected"; return 0
   fi
-  if [ "$latest" = "$version" ]; then
-    printf '%s|%s|pin\n' "$version" "$expected"
-    return 0
-  fi
+  # 缓存代表本机先前接受过的字节，不能称为发布者签名/独立可信来源。
   cached="$(cloudflared_cached_digest "$latest" "$arch" 2>/dev/null || true)"
   if [ -n "$cached" ]; then
-    printf '%s|%s|latest\n' "$latest" "$cached"
-    return 0
+    [[ "$cached" =~ ^[0-9a-f]{64}$ ]] || { print_err 'cloudflared 缓存摘要无效。'; return 1; }
+    printf '%s|%s|latest\n' "$latest" "$cached"; return 0
   fi
-  printf '%s|%s|tofu\n' "$latest" ""
+  if [ "$allow" = 1 ]; then
+    print_warn '显式启用 TOFU：首次执行前没有独立可信摘要。'
+    printf '%s||tofu\n' "$latest"; return 0
+  fi
+  print_warn "cloudflared ${latest} 无已接受摘要；回退固定版本 ${version}。"
+  printf '%s|%s|pin\n' "$version" "$expected"
 }
 
 
@@ -592,10 +610,15 @@ install_core_snapshot_runtime() {
     fi
   fi
   : >"$txn/argo-active.tsv" || return 1
+  : >"$txn/otter-active.tsv" || return 1
   if [ -f "$NODES_FILE" ]; then
     tags="$(iter_node_tags)" || return 1
     while IFS= read -r tag; do
       [ -n "$tag" ] || continue
+      if [ "$(node_value "$tag" protocol)" = otter ]; then
+        if otter_node_running "$tag"; then printf '%s\n' "$tag" >>"$txn/otter-active.tsv" || return 1; fi
+        continue
+      fi
       [ "$(node_value "$tag" protocol)" = vless-argo ] || continue
       if argo_node_running "$tag"; then
         identity="$(managed_pid_read "$RUNTIME_DIR/$tag.pid" argo_proc_matches "$LOG_DIR/$tag.cloudflared.log" "" "")" || return 1
@@ -612,14 +635,29 @@ install_core_snapshot_runtime() {
 }
 
 install_core_snapshot_assets() {
-  local txn="$1" path i=0
+  local txn="$1" path i=0 tag tags unit legacy
   local -a paths=("$MIHOMO_BIN" "$CLOUDFLARED_BIN" "${SYSCTL_D_DIR:-/etc/sysctl.d}/99-mihomo-manager-net-tune.conf" "${SYSCTL_D_DIR:-/etc/sysctl.d}/98-mihomo-manager-net-tune-extra.conf")
+  # A failed core restart may migrate an old generic Otter unit. Record both
+  # owned names (including absence) before any stop so rollback restores bytes.
+  : >"$txn/otter-unit-enabled.tsv" || return 1
+  tags=""
+  if [ -f "$NODES_FILE" ]; then tags="$(iter_node_tags)" || return 1; fi
+  while IFS= read -r tag; do
+    [ -n "$tag" ] && [ "$(node_value "$tag" protocol)" = otter ] || continue
+    unit="$(otter_service_unit "$tag")"; legacy="${unit%/*}/otter-${tag#otter-}.service"
+    if [ -e "$unit" ] || [ -L "$unit" ]; then otter_unit_owned "$unit" "$tag" || return 1; fi
+    paths+=("$unit")
+    if { [ ! -e "$legacy" ] && [ ! -L "$legacy" ]; } || otter_unit_owned "$legacy" "$tag"; then paths+=("$legacy"); fi
+    if systemd_available && unit="$(otter_existing_unit "$tag")"; then
+      printf '%s\t%s\n' "${unit##*/}" "$(install_core_unit_enabled "${unit##*/}")" >>"$txn/otter-unit-enabled.tsv" || return 1
+    fi
+  done <<<"$tags"
   mkdir -p "$txn/assets" || return 1
   : >"$txn/asset-paths" || return 1
   for path in "${paths[@]}"; do
     [ ! -L "$path" ] && { [ ! -e "$path" ] || [ -f "$path" ]; } || { print_err "拒绝覆盖非普通文件或链接：$path"; return 1; }
     # A tune filename is never ownership proof. Fail before publishing anything.
-    if [ "$i" -ge 2 ] && [ -e "$path" ]; then net_tune_owned_file "$path" || { print_err "调优文件不是项目资产：$path"; return 1; }; fi
+    if { [ "$i" = 2 ] || [ "$i" = 3 ]; } && [ -e "$path" ]; then net_tune_owned_file "$path" || { print_err "调优文件不是项目资产：$path"; return 1; }; fi
     printf '%s\n' "$path" >>"$txn/asset-paths" || return 1
     if [ -e "$path" ]; then cp -a -- "$path" "$txn/assets/$i" && touch "$txn/assets/present.$i" || return 1; fi
     i=$((i+1))
@@ -749,7 +787,7 @@ install_core_restore_unit() {
 }
 
 install_core_restore_runtime() {
-  local txn="$1" rollback="${2:-false}" backend active key unit enabled
+  local txn="$1" rollback="${2:-false}" verify="${3:-true}" backend active key unit enabled
   backend="$(install_core_value "$txn" backend)" || return 1
   active="$(install_core_value "$txn" service-active)" || return 1
   if [ "$backend" = systemd ]; then
@@ -776,7 +814,36 @@ install_core_restore_runtime() {
     if [ -f "$txn/project/had-crontab" ]; then crontab "$txn/project/crontab" || return 1
     elif crontab -l >/dev/null 2>&1; then crontab -r || return 1; fi
   fi
-  install_core_verify_dependents "$txn"
+  [ "$verify" = false ] || install_core_verify_dependents "$txn"
+}
+
+install_restore_otter_activity() {
+  local txn="$1" tag unit enabled failed=0 attempt ready
+  if [ -s "$txn/otter-unit-enabled.tsv" ] && systemd_available; then
+    systemctl daemon-reload >/dev/null 2>&1 || return 1
+    while IFS=$'\t' read -r unit enabled; do
+      [ -n "$unit" ] || continue
+      case "$enabled" in
+        enabled) systemctl enable "$unit" >/dev/null 2>&1 || failed=1 ;;
+        enabled-runtime) systemctl disable "$unit" >/dev/null 2>&1 && systemctl enable --runtime "$unit" >/dev/null 2>&1 || failed=1 ;;
+        disabled|static|indirect|generated|transient) systemctl disable "$unit" >/dev/null 2>&1 || failed=1 ;;
+        *) failed=1 ;;
+      esac
+    done <"$txn/otter-unit-enabled.tsv"
+  fi
+  while IFS= read -r tag; do
+    [ -n "$tag" ] || continue
+    # Recovery must start the restored original unit without regenerating or
+    # migrating it; direct-process hosts still use the normal exact identity.
+    if systemd_available && unit="$(otter_existing_unit "$tag")"; then
+      if systemctl start "${unit##*/}" >/dev/null 2>&1; then
+        ready=false
+        for attempt in 1 2 3 4 5; do if otter_node_ready "$tag"; then ready=true; break; fi; sleep 1; done
+        [ "$ready" = true ] || failed=1
+      else failed=1; fi
+    else otter_start_node "$tag" || failed=1; fi
+  done <"$txn/otter-active.tsv"
+  return "$failed"
 }
 
 install_core_cleanup() {
@@ -803,15 +870,18 @@ install_core_rollback() {
     install_stop_watchdog || failed=1
     install_core_stop_new_dependents "$txn" || failed=1
     if [ -f "$txn/.service-touched" ]; then stop_service || failed=1; fi
-    otter_stop_all >/dev/null 2>&1 || true
+    if [ -f "$txn/.service-touched" ]; then otter_stop_all >/dev/null 2>&1 || failed=1; fi
     if [ "$failed" = 0 ] && install_core_verify_snapshot "$txn"; then
-      if [ -d "$txn/sysctl" ]; then net_tune_runtime_restore "$txn/sysctl" || print_warn "网络运行值恢复失败（只读 sysctl），已跳过：$txn/sysctl"; fi
+      # Restore all old bytes even if a kernel runtime value cannot be restored.
+      local sysctl_failed=0
+      if [ -d "$txn/sysctl" ]; then net_tune_runtime_restore "$txn/sysctl" || sysctl_failed=1; fi
       install_restore_paths "$txn/project" || failed=1
       install_core_restore_assets "$txn" || failed=1
       restore_raw_state "$txn/state" || failed=1
       install_core_restore_metadata "$txn" || failed=1
+      [ "$sysctl_failed" = 0 ] || failed=1
       if [ "$failed" = 0 ]; then install_core_restore_runtime "$txn" true || failed=1; fi
-      if [ "$failed" = 0 ]; then otter_sync_all >/dev/null 2>&1 || true; fi
+      if [ "$failed" = 0 ]; then install_restore_otter_activity "$txn" || failed=1; fi
     else failed=1; fi
   fi
   if [ "$failed" = 0 ]; then install_core_cleanup "$txn" || failed=1; fi
@@ -854,6 +924,19 @@ install_core_apply() {
   install_core_verify_dependents "$txn" && install_core_cleanup "$txn"
 }
 
+update_stage_record() (
+  local component="$1" stage="$2" target="${3:-v${SCRIPT_VERSION}}" error="${4:-}" file tmp input
+  case "$component:$stage" in code:preparing|code:complete|code:failed|core:preparing|core:complete|core:failed) ;; *) return 1 ;; esac
+  [ -d "$BASE_DIR" ] && [ ! -L "$BASE_DIR" ] || return 1
+  file="$BASE_DIR/update-state.json"
+  [ ! -L "$file" ] || return 1
+  tmp="$(mktemp "$BASE_DIR/.update-state.XXXXXX")" || return 1
+  trap 'rm -f -- "$tmp"' EXIT
+  input=/dev/null
+  if [ -e "$file" ]; then [ -f "$file" ] && [ -r "$file" ] || return 1; input="$file"; fi
+  jq -s --arg c "$component" --arg s "$stage" --arg t "$target" --arg e "$error" --arg at "$(date -u +%FT%TZ)" '(.[0] // {}) | .[$c+"_stage"]=$s | .[$c+"_target"]=$t | .error=$e | .updated_at=$at' "$input" >"$tmp" && chmod 0600 "$tmp" && mv -f -- "$tmp" "$file"
+)
+
 install_core() {
   local acquired=false txn="" failed=0 old_defer="${MM_DEFER_WATCHDOG_ENABLE-}"
   [ -z "${_AUTO_ROLLBACK_DIR:-}${_CORE_TRANSACTION_DIR:-}${_CORE_RECOVERY_FAILED_DIR:-}" ] || { print_err '存在未提交或未完整恢复的事务，拒绝安装。'; return 1; }
@@ -861,6 +944,7 @@ install_core() {
   if [ "${LOCK_HELD:-false}" != true ] || [ "${LOCK_OWNER_PID:-}" != "$BASHPID" ]; then acquire_lock || return 1; acquired=true; fi
   if [ -L "$BASE_DIR" ] || [ -L "$BASE_DIR/backups" ]; then [ "$acquired" != true ] || release_lock; return 1; fi
   mkdir -p "$BASE_DIR/backups" || { [ "$acquired" != true ] || release_lock; return 1; }
+  update_stage_record core preparing || { [ "$acquired" != true ] || release_lock; return 1; }
   txn="$(mktemp -d "$BASE_DIR/backups/.core-transaction.XXXXXX")" || { [ "$acquired" != true ] || release_lock; return 1; }
   chmod 0700 "$txn" || { [ "$acquired" != true ] || release_lock; return 1; }
   _CORE_TRANSACTION_DIR="$txn"; _CORE_TRANSACTION_OWNER="$BASHPID"
@@ -869,9 +953,11 @@ install_core() {
     _CORE_TRANSACTION_DIR=""; _CORE_TRANSACTION_OWNER=""
     unset NET_TUNE_RUNTIME_SNAPSHOT_DIR
     print_info "核心旧代恢复材料已保留：$txn"
+    update_stage_record core complete || failed=1
   else
     failed=1
     install_core_rollback || failed=1
+    update_stage_record core failed "v${SCRIPT_VERSION}" "核心安装失败；检查保留的事务目录" || true
   fi
   if [ -n "$old_defer" ]; then export MM_DEFER_WATCHDOG_ENABLE="$old_defer"; else unset MM_DEFER_WATCHDOG_ENABLE; fi
   [ "$acquired" != true ] || release_lock
@@ -890,7 +976,12 @@ update_script() {
   local latest_tag="${1:-${MM_UPDATE_VERSION:-}}"
   if [ -z "$latest_tag" ]; then latest_tag="$(latest_release_tag)" || fatal "无法通过 Git tags 获取版本。"; fi
   [[ "$latest_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fatal "没有找到有效的语义版本 tag。"
-  install_release_bundle "$latest_tag" || fatal "升级失败；旧版本已回滚或保留。"
+  update_stage_record code preparing "$latest_tag" || fatal "无法记录代码更新阶段。"
+  if ! install_release_bundle "$latest_tag"; then
+    update_stage_record code failed "$latest_tag" "代码更新失败；旧版本已回滚或保留" || true
+    fatal "升级失败；旧版本已回滚或保留。"
+  fi
+  update_stage_record code complete "$latest_tag" || fatal "项目已更新，但无法保存完成记录。"
   print_ok "项目文件已更新到 ${latest_tag}"
 }
 
@@ -1011,87 +1102,142 @@ SBM_UNINSTALL_TABLE
   return 0
 }
 
+# The snapshot lives outside BASE_DIR so the final deletion can be rolled back.
+uninstall_snapshot() {
+  local txn="$1" path tag tags unit i=0 special
+  mkdir -m 0700 "$txn/project" "$txn/full" "$txn/otter-units" || return 1
+  install_snapshot_paths "$txn/project" && install_core_snapshot_runtime "$txn" || return 1
+  : >"$txn/full-paths"; : >"$txn/otter-unit-paths"
+  for path in "$BASE_DIR" "$MIHOMO_BIN"; do
+    [ ! -L "$path" ] || return 1
+    printf '%s\n' "$path" >>"$txn/full-paths" || return 1
+    if [ -e "$path" ]; then
+      special="$(find "$path" ! -type d ! -type f -print -quit)" || return 1
+      [ -z "$special" ] || { print_err "卸载快照拒绝链接或特殊文件：$path"; return 1; }
+      cp -a -- "$path" "$txn/full/$i" && touch "$txn/full/present.$i" || return 1
+    fi
+    i=$((i+1))
+  done
+  tags="$(iter_node_tags)" || return 1
+  i=0
+  while IFS= read -r tag; do
+    [ -n "$tag" ] && [ "$(node_value "$tag" protocol)" = otter ] || continue
+    if unit="$(otter_existing_unit "$tag")"; then
+      printf '%s\n' "$unit" >>"$txn/otter-unit-paths" && cp -a -- "$unit" "$txn/otter-units/$i" || return 1
+      if systemd_available; then
+        printf '%s\t%s\n' "${unit##*/}" "$(install_core_unit_enabled "${unit##*/}")" >>"$txn/otter-unit-enabled.tsv" || return 1
+      fi
+      i=$((i+1))
+    fi
+  done <<<"$tags"
+  (cd "$txn" && find . -type f ! -name UNINSTALL-MANIFEST.sha256 -exec sha256sum {} + >UNINSTALL-MANIFEST.sha256) || return 1
+  (cd "$txn" && sha256sum -c UNINSTALL-MANIFEST.sha256 >/dev/null) && touch "$txn/.ready"
+}
+
+uninstall_restore() {
+  local txn="$1" path i=0 tag ignored unit enabled failed=0
+  [ -f "$txn/.ready" ] && [ ! -L "$txn" ] &&
+    (cd "$txn" && sha256sum -c UNINSTALL-MANIFEST.sha256 >/dev/null) || return 1
+  # Restore the full data tree and binary before project files and activity.
+  while IFS= read -r path; do
+    [ ! -L "$path" ] || { failed=1; i=$((i+1)); continue; }
+    rm -rf -- "$path" || { failed=1; i=$((i+1)); continue; }
+    if [ -f "$txn/full/present.$i" ]; then mkdir -p "$(dirname "$path")" && cp -a -- "$txn/full/$i" "$path" || failed=1; fi
+    i=$((i+1))
+  done <"$txn/full-paths"
+  install_restore_paths "$txn/project" || failed=1
+  i=0
+  while IFS= read -r path; do
+    [ ! -L "$path" ] && cp -a -- "$txn/otter-units/$i" "$path" || failed=1
+    i=$((i+1))
+  done <"$txn/otter-unit-paths"
+  [ "$failed" = 0 ] || return 1
+  # Do not compare old PID identities: a deliberately stopped process gets a new PID.
+  install_core_restore_runtime "$txn" true false || failed=1
+  while IFS=$'\t' read -r tag ignored; do
+    [ -n "$tag" ] || continue
+    argo_node_running "$tag" || start_argo_node "$tag" || failed=1
+  done <"$txn/argo-active.tsv"
+  install_restore_otter_activity "$txn" || failed=1
+  if [ -s "$txn/sub-http.identity" ]; then sub_http_start || failed=1; fi
+  if [ -s "$txn/sub-tunnel.identity" ]; then sub_tunnel_start || failed=1; fi
+  # The restored whitelist must be applied even when the main unit starts directly.
+  if [ "$(install_core_value "$txn" service-active)" = true ]; then socks5_whitelist_apply || failed=1; fi
+  return "$failed"
+}
+
 uninstall_project() {
-  local tag tags="" acquired=false failed=0 txn="" recovery_failed=0
-  local service_active=false service_enabled=false watchdog_service_active=false watchdog_service_enabled=false watchdog_timer_active=false watchdog_timer_enabled=false
+  local acquired=false failed=0 txn="" path
   [ -z "${_AUTO_ROLLBACK_DIR:-}${_CORE_TRANSACTION_DIR:-}${_CORE_RECOVERY_FAILED_DIR:-}" ] || {
-    print_err "存在未提交或未完整恢复的事务，拒绝卸载。"
-    return 1
+    print_err "存在未提交或未完整恢复的事务，拒绝卸载。"; return 1;
   }
   if ! confirm_yes "这将卸载 ${PROJECT_NAME}，是否继续？"; then print_info "已取消卸载。"; return 1; fi
-  if ! uninstall_preflight; then
-    print_err "卸载前置校验未通过：安装路径与预期不一致（被改写、被符号链接顶替、落在挂载点上，或服务单元被覆盖）。已拒绝删除，请人工核对后再操作。"
-    return 1
+  uninstall_preflight || { print_err "卸载前置校验未通过，已拒绝删除。"; return 1; }
+  if [ "${LOCK_HELD:-false}" != true ] || [ "${LOCK_OWNER_PID:-}" != "$BASHPID" ]; then acquire_lock || return 1; acquired=true; fi
+  # Close the check/acquire gap before any snapshot or stop operation.
+  if ! uninstall_preflight; then [ "$acquired" != true ] || release_lock; return 1; fi
+  txn="$(mktemp -d "$LOCK_ROOT/.uninstall.XXXXXX")" || { [ "$acquired" != true ] || release_lock; return 1; }
+  chmod 0700 "$txn" || { [ "$acquired" != true ] || release_lock; return 1; }
+  if ! uninstall_snapshot "$txn"; then
+    print_err "完整卸载快照失败；尚未停止服务，保留安装与快照：$txn"
+    [ "$acquired" != true ] || release_lock; return 1
   fi
-
-  if [ "${LOCK_HELD:-false}" != true ] || [ "${LOCK_OWNER_PID:-}" != "${BASHPID}" ]; then acquire_lock || return 1; acquired=true; fi
-  # Record runtime state before stopping any component; the stable lock remains held to the end.
-  if systemd_available; then
-    if systemctl is-active --quiet "$SERVICE_NAME"; then service_active=true; fi
-    if systemctl is-enabled --quiet "$SERVICE_NAME"; then service_enabled=true; fi
-    if systemctl is-active --quiet "$WATCHDOG_SERVICE_NAME"; then watchdog_service_active=true; fi
-    if systemctl is-enabled --quiet "$WATCHDOG_SERVICE_NAME"; then watchdog_service_enabled=true; fi
-    if systemctl is-active --quiet "$WATCHDOG_TIMER_NAME"; then watchdog_timer_active=true; fi
-    if systemctl is-enabled --quiet "$WATCHDOG_TIMER_NAME"; then watchdog_timer_enabled=true; fi
-  fi
-  if declare -F stop_all_argo_nodes >/dev/null 2>&1; then
-    stop_all_argo_nodes || failed=1
-  else
-    tags="$(iter_node_tags)" || failed=1
-    if [ "$failed" = 0 ]; then
-      while IFS= read -r tag; do [ -z "$tag" ] || stop_argo_node "$tag" || failed=1; done <<<"$tags"
-    fi
-  fi
+  # Keep a guard in the owning process; common EXIT/INT/TERM traps invoke rollback.
+  _UNINSTALL_TRANSACTION_DIR="$txn"; _UNINSTALL_TRANSACTION_OWNER="$BASHPID"
+  install_stop_watchdog || failed=1
+  stop_all_argo_nodes || failed=1
   stop_service || failed=1
   sub_stop || failed=1
   socks5_whitelist_cleanup || failed=1
-  if [ "$failed" != 0 ]; then
-    # No watchdog or cron mutation has happened; restore only service activity if it was stopped.
-    if [ "$service_active" = true ]; then systemctl is-active --quiet "$SERVICE_NAME" || systemctl start "$SERVICE_NAME" >/dev/null 2>&1 || recovery_failed=1; fi
-    print_err "停止本实例资源失败，保留安装文件。"
-    [ "$acquired" != true ] || release_lock
-    return 1
-  fi
-  txn="$(mktemp -d "${LOCK_ROOT}/.uninstall.XXXXXX")" || { [ "$service_active" != true ] || systemctl start "$SERVICE_NAME" >/dev/null 2>&1 || true; [ "$acquired" != true ] || release_lock; return 1; }
-  if ! install_snapshot_paths "$txn"; then
-    rm -rf -- "$txn"
-    [ "$service_active" != true ] || systemctl start "$SERVICE_NAME" >/dev/null 2>&1 || true
-    [ "$acquired" != true ] || release_lock
-    return 1
-  fi
-  if install_stop_watchdog; then
+  if [ "$failed" = 0 ]; then
     if systemd_available; then
       systemctl disable --now "$WATCHDOG_TIMER_NAME" >/dev/null 2>&1 || failed=1
       systemctl disable --now "$WATCHDOG_SERVICE_NAME" >/dev/null 2>&1 || failed=1
       systemctl disable "$SERVICE_NAME" >/dev/null 2>&1 || failed=1
       if [ "$failed" = 0 ]; then
         rm -f -- "$SYSTEMD_SERVICE_FILE" "$SYSTEMD_WATCHDOG_SERVICE_FILE" "$SYSTEMD_WATCHDOG_TIMER_FILE" || failed=1
-        systemctl daemon-reload >/dev/null 2>&1 || failed=1
       fi
     elif openrc_available; then
       if [ -f "$OPENRC_SERVICE_FILE" ]; then rc-update del "$SERVICE_NAME" default >/dev/null 2>&1 || failed=1; fi
       if [ "$failed" = 0 ]; then rm -f -- "$OPENRC_SERVICE_FILE" || failed=1; fi
     fi
-  else
-    failed=1
+    if [ "$failed" = 0 ]; then
+      while IFS= read -r path; do rm -f -- "$path" || failed=1; done <"$txn/otter-unit-paths"
+    fi
+    if systemd_available; then systemctl daemon-reload >/dev/null 2>&1 || failed=1; fi
+  fi
+  if [ "$failed" = 0 ]; then
+    # Independent MTProxy and shared cloudflared files are not in this delete set.
+    rm -rf -- "$BASE_DIR" "$LIB_DIR" || failed=1
+    rm -f -- "$INSTALL_BIN" "$MIHOMO_BIN" || failed=1
+    for path in "$BASE_DIR" "$LIB_DIR" "$INSTALL_BIN" "$MIHOMO_BIN"; do [ ! -e "$path" ] && [ ! -L "$path" ] || failed=1; done
   fi
   if [ "$failed" != 0 ]; then
-    if ! install_restore_paths "$txn"; then recovery_failed=1; fi
-    if systemd_available; then
-      install_restore_systemd_unit_state "$SERVICE_NAME" "$service_active" "$service_enabled" || recovery_failed=1
-      install_restore_systemd_unit_state "$WATCHDOG_SERVICE_NAME" "$watchdog_service_active" "$watchdog_service_enabled" || recovery_failed=1
-      install_restore_systemd_unit_state "$WATCHDOG_TIMER_NAME" "$watchdog_timer_active" "$watchdog_timer_enabled" || recovery_failed=1
-    fi
-    if [ "$recovery_failed" = 0 ]; then rm -rf -- "$txn"; else print_err "卸载未能恢复服务单元状态；保留恢复资料：$txn"; fi
-    [ "$acquired" != true ] || release_lock
-    return 1
+    uninstall_rollback || true
+    [ "$acquired" != true ] || release_lock; return 1
   fi
-  rm -rf -- "$txn"
+  if ! printf '%s\n' committed >"$txn/status"; then uninstall_rollback || true; [ "$acquired" != true ] || release_lock; return 1; fi
+  _UNINSTALL_TRANSACTION_DIR=""; _UNINSTALL_TRANSACTION_OWNER=""
   if declare -F remove_net_tune >/dev/null 2>&1; then remove_net_tune || print_warn "保留无法确认归属的 sysctl 文件。"; fi
-  # Independent MTProto and shared cloudflared artifacts are intentionally preserved.
-  rm -rf -- "$BASE_DIR" "$LIB_DIR" || failed=1
-  rm -f -- "$INSTALL_BIN" "$MIHOMO_BIN" || failed=1
+  rm -rf -- "$txn" || print_warn "卸载已完成；私有恢复快照仍保留：$txn"
   [ "$acquired" != true ] || release_lock
-  [ "$failed" = 0 ] || return 1
   print_ok "项目已卸载；保留独立 MTProxy 和可能共用的 cloudflared。"
+}
+
+uninstall_rollback() {
+  local txn="${_UNINSTALL_TRANSACTION_DIR:-}" int_trap term_trap failed=0
+  [ -n "$txn" ] && [ "${_UNINSTALL_TRANSACTION_OWNER:-}" = "$BASHPID" ] || return 0
+  int_trap="$(trap -p INT)"; term_trap="$(trap -p TERM)"; trap '' INT TERM
+  _UNINSTALL_TRANSACTION_DIR=""; _UNINSTALL_TRANSACTION_OWNER=""
+  uninstall_restore "$txn" || failed=1
+  if [ "$failed" = 0 ]; then
+    printf '%s\n' rolled-back >"$txn/status" || failed=1
+    print_warn "卸载失败；已恢复安装文件及先前活动组件。临时隧道重启后域名可能改变。"
+  else
+    _CORE_RECOVERY_FAILED_DIR="$txn"
+    print_err "卸载恢复未完成，拒绝报告成功；私有恢复资料保留：$txn"
+  fi
+  if [ -n "$int_trap" ]; then eval "$int_trap"; else trap - INT; fi
+  if [ -n "$term_trap" ]; then eval "$term_trap"; else trap - TERM; fi
+  return "$failed"
 }

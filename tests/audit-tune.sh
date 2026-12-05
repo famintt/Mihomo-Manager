@@ -3,6 +3,7 @@
 # shellcheck disable=SC1091,SC2015,SC2030,SC2031,SC2317
 set -eEuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$ROOT/lib/resources.sh"
 TEST_ROOT="$(mktemp -d /tmp/mm-audit-tune.XXXXXX)"
 cleanup() { chmod -R u+rwX "${TEST_ROOT}"; command rm -rf -- "${TEST_ROOT}"; }
 trap cleanup EXIT

@@ -41,12 +41,34 @@ otter_node_file() {
 
 otter_unit_name() {
   local tag="$1"
-  printf 'otter-%s\n' "${tag#otter-}"
+  printf 'mihomo-manager-otter-%s\n' "${tag#otter-}"
 }
 
 otter_service_unit() {
   local tag="$1"
   printf '/etc/systemd/system/%s.service\n' "$(otter_unit_name "$tag")"
+}
+
+otter_unit_owned() {
+  local file="$1" tag="$2" dir bin
+  [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  dir="$(otter_node_dir "$tag")"; bin="$(otter_server_bin)"
+  grep -Fxq "ExecStart=$bin run --config $dir/server.toml" "$file" &&
+    grep -Fxq "WorkingDirectory=$dir" "$file" &&
+    grep -Fxq "Description=Otter Proxy Server ($tag)" "$file"
+}
+
+# Old generic names are adopted only if their complete launch path belongs here.
+otter_existing_unit() {
+  local tag="$1" file legacy
+  file="$(otter_service_unit "$tag")"
+  legacy="${file%/*}/otter-${tag#otter-}.service"
+  if [ -e "$file" ] || [ -L "$file" ]; then
+    otter_unit_owned "$file" "$tag" || return 2
+    printf '%s\n' "$file"; return 0
+  fi
+  if otter_unit_owned "$legacy" "$tag"; then printf '%s\n' "$legacy"; return 0; fi
+  return 1
 }
 
 otter_asset_name() {
@@ -296,16 +318,46 @@ otter_write_server_toml() {
   return 0
 }
 
-otter_node_running() {
-  local tag="$1" unit pid
-  unit="$(otter_service_unit "$tag")"
-  if [ -f "$unit" ] && systemd_available; then
-    [ "$(systemctl is-active "$(otter_unit_name "$tag").service" 2>/dev/null)" = "active" ] && return 0
-    return 1
+otter_proc_matches() {
+  local pid="$1" config
+  local -a proc_argv=()
+  config="$(otter_node_file "$2" server.toml)"
+  managed_proc_exe "$pid" "$(otter_server_bin)" || return 1
+  managed_proc_argv "$pid" || return 1
+  [ "${#proc_argv[@]}" = 4 ] && [ "${proc_argv[1]}" = run ] &&
+    [ "${proc_argv[2]}" = --config ] && [ "${proc_argv[3]}" = "$config" ]
+}
+
+otter_node_identity() {
+  local tag="$1" unit pid birth identity file
+  if systemd_available && unit="$(otter_existing_unit "$tag")"; then
+    if pid="$(systemctl show -p MainPID --value "${unit##*/}" 2>/dev/null)" &&
+      birth="$(managed_proc_birth "$pid")" && otter_proc_matches "$pid" "$tag"; then
+      printf '%s %s\n' "$pid" "$birth"
+      return 0
+    fi
   fi
-  pid="$(cat "$(otter_node_file "$tag" pid)" 2>/dev/null || true)"
-  [ -n "$pid" ] || return 1
-  kill -0 "$pid" 2>/dev/null
+  file="$(otter_node_file "$tag" pid)"
+  if identity="$(managed_pid_read "$file" otter_proc_matches "$tag")"; then printf '%s\n' "$identity"; return; fi
+  # Old releases may have recorded a shell PID. Adopt only an exact binary and config.
+  for file in /proc/[0-9]*/cmdline; do
+    pid="${file#/proc/}"; pid="${pid%/cmdline}"
+    otter_proc_matches "$pid" "$tag" 2>/dev/null || continue
+    birth="$(managed_proc_birth "$pid")" || continue
+    printf '%s %s\n' "$pid" "$birth"
+    return 0
+  done
+  return 1
+}
+
+otter_node_running() { otter_node_identity "$1" >/dev/null; }
+
+otter_node_ready() {
+  local tag="$1" port
+  otter_node_running "$tag" || return 1
+  port="$(node_value "$tag" port)" || return 1
+  probe_tcp_port 127.0.0.1 "$port" 1 || return 1
+  if [ "$(node_value "$tag" otter_quic)" != 0 ]; then udp_port_binding_alive "$port" || return 1; fi
 }
 
 otter_start_node() {
@@ -317,16 +369,19 @@ otter_start_node() {
     return 1
   fi
   if otter_node_running "$tag"; then
-    return 0
+    otter_node_ready "$tag"
+    return $?
   fi
   bin="$(otter_server_bin)"
   if [ ! -x "$bin" ]; then
+    [ "${MM_OTTER_NO_INSTALL:-0}" != 1 ] || return 1
     if ! otter_install_binary; then
       return 1
     fi
   fi
   local compat_env="" env_line=""
   if [ ! -f "${bin}.static" ] && otter_compat_required; then
+    [ "${MM_OTTER_NO_INSTALL:-0}" != 1 ] || { print_err "watchdog 不自动安装 Otter 兼容依赖；请手动修复。"; return 1; }
     if ! otter_ensure_gcompat; then
       print_err "musl 系统需要 gcompat（glibc 兼容层）才能运行 otter，自动安装失败。"
       return 1
@@ -340,6 +395,11 @@ otter_start_node() {
   fi
   if systemd_available; then
     unit="$(otter_service_unit "$tag")"
+    if [ -e "$unit" ] || [ -L "$unit" ]; then otter_unit_owned "$unit" "$tag" || return 1; fi
+    local legacy="${unit%/*}/otter-${tag#otter-}.service"
+    if otter_unit_owned "$legacy" "$tag"; then
+      systemctl disable --now "${legacy##*/}" >/dev/null 2>&1 && rm -f -- "$legacy" || return 1
+    fi
     cat >"$unit" <<EOF
 [Unit]
 Description=Otter Proxy Server (${tag})
@@ -369,37 +429,42 @@ LimitNOFILE=65536
 [Install]
 WantedBy=multi-user.target
 EOF
-    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl daemon-reload >/dev/null 2>&1 || return 1
     if systemctl enable --now "$(otter_unit_name "$tag").service" >/dev/null 2>&1; then
-      return 0
+      local attempt
+      for attempt in 1 2 3 4 5; do otter_node_ready "$tag" && return 0; sleep 1; done
+      return 1
     fi
     print_warn "otter 服务启动失败：$(otter_unit_name "$tag").service（journalctl -u $(otter_unit_name "$tag") 查看原因）"
     return 1
   fi
   pidfile="$(otter_node_file "$tag" pid)"
-  # setsid 彻底脱离当前会话，避免通过 SSH/管道调用时子进程抓住调用方 fd 导致卡住。
-  if command -v setsid >/dev/null 2>&1; then
-    (cd "$dir" && setsid ${compat_env:+env "$compat_env"} "$bin" run --config "$dir/server.toml" >"${dir}/server.log" 2>&1 </dev/null &
-      printf '%s\n' "$!" >"$pidfile")
-  else
-    (cd "$dir" && nohup ${compat_env:+env "$compat_env"} "$bin" run --config "$dir/server.toml" >"${dir}/server.log" 2>&1 </dev/null &
-      printf '%s\n' "$!" >"$pidfile")
-  fi
-  sleep 1
-  otter_node_running "$tag"
+  local -a launch=("$bin" run --config "$dir/server.toml")
+  [ -z "$compat_env" ] || launch=(env "$compat_env" "${launch[@]}")
+  managed_spawn "$pidfile" "$dir/server.log" "${launch[@]}" || return 1
+  managed_wait_exec "$pidfile" otter_proc_matches "$tag" || return 1
+  local attempt
+  for attempt in 1 2 3 4 5; do otter_node_ready "$tag" && return 0; sleep 1; done
+  otter_stop_node "$tag" || true
+  return 1
 }
 
 otter_stop_node() {
-  local tag="$1" unit pid pidfile
-  unit="$(otter_service_unit "$tag")"
-  if [ -f "$unit" ] && systemd_available; then
-    systemctl disable --now "$(otter_unit_name "$tag").service" >/dev/null 2>&1 || true
-    return 0
+  local tag="$1" unit pid birth identity pidfile unit_rc=0
+  if systemd_available; then
+    unit="$(otter_existing_unit "$tag")" || unit_rc=$?
+    [ "$unit_rc" != 2 ] || { print_err "Otter 服务名被其他资产占用：$tag"; return 1; }
+    if [ "$unit_rc" = 0 ]; then
+      if systemctl is-active --quiet "${unit##*/}"; then
+        identity="$(otter_node_identity "$tag")" || return 1
+      fi
+      systemctl disable --now "${unit##*/}" >/dev/null 2>&1 || return 1
+    fi
   fi
   pidfile="$(otter_node_file "$tag" pid)"
-  pid="$(cat "$pidfile" 2>/dev/null || true)"
-  if [ -n "$pid" ]; then
-    kill "$pid" 2>/dev/null || true
+  if identity="$(otter_node_identity "$tag")"; then
+    read -r pid birth <<<"$identity"
+    managed_pid_stop "$pid" "$birth" || return 1
   fi
   rm -f "$pidfile"
   return 0
@@ -417,21 +482,25 @@ otter_status_line() {
 }
 
 otter_sync_all() {
-  local tag rc=0
-  for tag in $(iter_node_tags 2>/dev/null); do
+  local tag tags rc=0
+  tags="$(iter_node_tags)" || return 1
+  while IFS= read -r tag; do
+    [ -n "$tag" ] || continue
     [ "$(node_value "$tag" protocol 2>/dev/null || true)" = "otter" ] || continue
-    otter_start_node "$tag" || rc=1
-  done
+    otter_start_node "$tag" || { print_err "Otter 侧车未就绪：$tag"; rc=1; }
+  done <<<"$tags"
   return "$rc"
 }
 
 otter_stop_all() {
-  local tag
-  for tag in $(iter_node_tags 2>/dev/null); do
+  local tag tags rc=0
+  tags="$(iter_node_tags)" || return 1
+  while IFS= read -r tag; do
+    [ -n "$tag" ] || continue
     [ "$(node_value "$tag" protocol 2>/dev/null || true)" = "otter" ] || continue
-    otter_stop_node "$tag" || true
-  done
-  return 0
+    otter_stop_node "$tag" || rc=1
+  done <<<"$tags"
+  return "$rc"
 }
 
 # 创建/更新一个 otter 节点所需的全部文件（不落库，数据库写入由调用方完成）。
@@ -552,34 +621,25 @@ otter_platform_reason() {
 }
 
 otter_reclaim_port() {
-  local port="$1" line pid comm found=0
-  command -v ss >/dev/null 2>&1 || return 0
-  line="$(ss -lntpH "sport = :$port" 2>/dev/null | head -1)"
-  [ -n "$line" ] || return 0
-  pid="$(printf '%s' "$line" | sed -n 's/.*pid=\([0-9]\{1,\}\).*/\1/p')"
-  if [ -n "$pid" ]; then
-    comm="$(cat "/proc/$pid/comm" 2>/dev/null || true)"
-    case "$comm" in
-      otter-server|ld-musl-*|ld-linux-*) found=1 ;;
-    esac
-    if [ "$found" = 1 ] && ! tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -q otter-server; then
-      found=0
-    fi
-  fi
-  [ "$found" = 1 ] || return 1
-  print_warn "端口 $port 上是本管理器遗留的 Otter 进程（pid $pid），先回收再重建节点。"
-  if systemd_available; then
-    local unit
-    for unit in $(systemctl list-units --all --plain --no-legend 'otter-*.service' 2>/dev/null | awk '{print $1}'); do
-      systemctl stop "$unit" >/dev/null 2>&1 || true
-      rm -f "/etc/systemd/system/$unit" 2>/dev/null || true
-    done
-    systemctl daemon-reload >/dev/null 2>&1 || true
-  fi
-  kill "$pid" >/dev/null 2>&1 || true
-  sleep 1
-  [ -z "$(ss -lntpH "sport = :$port" 2>/dev/null | head -1)" ] || return 1
-  return 0
+  local port="$1" tag="$2" rows line pid birth pids=""
+  command_exists ss || return 1
+  rows="$(ss -lntpH "sport = :$port" 2>/dev/null)" || return 1
+  [ -n "$rows" ] || return 0
+  # Validate every listener first; a mixed/hidden/unrelated listener blocks reclaim.
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    pid="$(printf '%s' "$line" | sed -n 's/.*pid=\([0-9]\{1,\}\).*/\1/p')"
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] && otter_proc_matches "$pid" "$tag" || return 1
+    birth="$(managed_proc_birth "$pid")" || return 1
+    pids+="$pid $birth"$'\n'
+  done <<<"$rows"
+  otter_stop_node "$tag" || return 1
+  while read -r pid birth; do
+    [ -n "$pid" ] || continue
+    if [ "$(managed_proc_birth "$pid")" = "$birth" ] && otter_proc_matches "$pid" "$tag"; then managed_pid_stop "$pid" "$birth" || return 1; fi
+  done <<<"$pids"
+  rows="$(ss -lntpH "sport = :$port" 2>/dev/null)" || return 1
+  [ -z "$rows" ]
 }
 
 otter_prepare_node() {
@@ -598,13 +658,7 @@ otter_prepare_node() {
   if [ ! -f "$dir/server.crt" ] || [ ! -f "$dir/server.key" ]; then
     otter_generate_cert "$dir" "$sni" || return 1
   fi
-  if ! otter_reclaim_port "$port"; then
-    if [ -n "$(ss -lntpH "sport = :$port" 2>/dev/null | head -1)" ]; then
-      print_err "端口 $port 被其他进程占用（不是 Otter），无法创建 Otter 节点。"
-      return 1
-    fi
-  fi
-  rm -f "$(otter_service_unit "$tag")" 2>/dev/null || true
+  otter_reclaim_port "$port" "$tag" || { print_err "端口 $port 无法确认归属或被其他进程占用，拒绝回收。"; return 1; }
   otter_write_server_toml "$dir" "$port" "$token" "$quic" || return 1
   otter_write_invitation "$dir" "$advertise" "$sni" "$token" "$quic" || return 1
   otter_link_from_invitation "$dir" "$sni" >"$dir/link.txt" || return 1
@@ -622,23 +676,31 @@ otter_node_link() {
 }
 
 otter_remove_node() {
-  local tag="$1" dir
+  local tag="$1" dir unit legacy removed_unit=false
   dir="$(otter_node_dir "$tag")"
-  otter_stop_node "$tag" || true
-  rm -f "$(otter_service_unit "$tag")" 2>/dev/null || true
-  if systemd_available; then
-    systemctl daemon-reload >/dev/null 2>&1 || true
+  otter_stop_node "$tag" || return 1
+  unit="$(otter_service_unit "$tag")"; legacy="${unit%/*}/otter-${tag#otter-}.service"
+  if [ -e "$unit" ] || [ -L "$unit" ]; then
+    otter_unit_owned "$unit" "$tag" && rm -f -- "$unit" || return 1
+    removed_unit=true
   fi
-  rm -rf "$dir"
-  return 0
+  if otter_unit_owned "$legacy" "$tag"; then rm -f -- "$legacy" || return 1; removed_unit=true; fi
+  # Ordinary protocols also call this cleanup helper. No owned unit means no
+  # system-manager mutation, including on hosts with an unavailable systemd.
+  if [ "$removed_unit" = true ] && systemd_available; then
+    systemctl daemon-reload >/dev/null 2>&1 || return 1
+  fi
+  rm -rf -- "$dir"
 }
 
 otter_remove_all() {
-  local tag
-  for tag in $(iter_node_tags 2>/dev/null); do
+  local tag tags failed=0
+  tags="$(iter_node_tags)" || return 1
+  while IFS= read -r tag; do
+    [ -n "$tag" ] || continue
     [ "$(node_value "$tag" protocol 2>/dev/null || true)" = "otter" ] || continue
-    otter_remove_node "$tag" || true
-  done
-  rm -rf "$(otter_root_dir)"
-  return 0
+    otter_remove_node "$tag" || failed=1
+  done <<<"$tags"
+  [ "$failed" = 0 ] || return 1
+  rm -rf -- "$(otter_root_dir)"
 }

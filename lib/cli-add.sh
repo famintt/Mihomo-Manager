@@ -185,7 +185,7 @@ cli_status() {
       *) shift ;;
     esac
   done
-  init_storage
+  # Status and doctor must not initialize or repair state.
   n="$(jq 'length' "${NODES_FILE}" 2>/dev/null || printf '0')"
   state="$(service_state)"
   cc="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || printf 'unknown')"
@@ -212,15 +212,33 @@ cli_status() {
 }
 
 cli_doctor() {
-  local fail=0 warn=0 cert avail_mb cc
-  init_storage
+  local fail=0 warn=0 cert avail_mb cc tags tag
   printf '== %s doctor ==\n' "$SCRIPT_VERSION"
   if [ -x "$MIHOMO_BIN" ]; then print_ok "mihomo 内核可执行"; else print_err "mihomo 内核不可执行：$MIHOMO_BIN"; fail=1; fi
   if [ -s "$CONFIG_FILE" ]; then print_ok "配置文件存在"; else print_err "配置文件缺失：$CONFIG_FILE"; fail=1; fi
   if [ -x "$MIHOMO_BIN" ] && [ -s "$CONFIG_FILE" ]; then
-    if mihomo_validate "$CONFIG_FILE" >/dev/null 2>&1; then print_ok "配置校验通过"; else print_err "配置校验失败"; fail=1; fi
+    if mihomo_validate_readonly "$CONFIG_FILE" >/dev/null 2>&1; then print_ok "配置校验通过"; else print_err "配置校验失败或现有服务身份不可用"; fail=1; fi
   fi
-  case "$(service_state)" in *运行中*) print_ok "服务运行中" ;; *) print_err "服务未运行"; fail=1 ;; esac
+  case "$(service_state)" in *运行中*) print_ok "服务运行中" ;; *未知*) print_warn "服务状态未知，查询未成功"; fail=1 ;; *) print_err "服务未运行"; fail=1 ;; esac
+  if [ -r "$NODES_FILE" ]; then
+    if tags="$(iter_node_tags)"; then
+      while IFS= read -r tag; do
+        [ -n "$tag" ] || continue
+        if [ "$(node_value "$tag" protocol)" = otter ]; then
+          if otter_node_ready "$tag"; then print_ok "Otter 侧车身份和监听就绪：$tag"
+          else print_err "Otter 侧车停止、身份未知或监听未就绪：$tag"; fail=1; fi
+        fi
+      done <<<"$tags"
+      verify_data_plane_ready || fail=1
+    else print_err "节点清单无法读取"; fail=1; fi
+  else print_err "节点清单缺失或不可读"; fail=1; fi
+  printf '资源探测（只读，pressure 为软阈值）：\n'
+  resource_memory_snapshot
+  printf '共享进程预算（MiB，Go 软目标不代表 RSS 上限）：\n'
+  manager_memory_budget
+  if [ -r "${BASE_DIR}/update-state.json" ]; then
+    jq '{code_target,code_stage,core_stage,error,updated_at}' "${BASE_DIR}/update-state.json" 2>/dev/null || { print_warn "更新阶段记录无法解析"; warn=$((warn + 1)); }
+  fi
   if declare -F argo_required >/dev/null 2>&1 && argo_required && [ ! -x "${CLOUDFLARED_BIN:-}" ]; then
     print_err "已启用 Argo 但缺少 cloudflared：${CLOUDFLARED_BIN:-}"
     fail=1

@@ -180,7 +180,14 @@ install_project_candidate "$CANDIDATE" v2.0.0 >/dev/null 2>&1 || fail_test 'same
 release_lock
 ok 'inherited child retains no authority to bypass/release the caller lock'
 # Uninstall assertions: scoped process hooks only; failures preserve managed files.
+# Production preflight must continue rejecting fixture roots/non-root owners.
+setup_live
+reject 'production uninstall preflight rejects temporary roots' uninstall_preflight
+# The remaining cases exercise orchestration only, after a separately verified plan.
+uninstall_preflight() { [ "$BASE_DIR" = "$TEMP/etc" ] && [ "$LIB_DIR" = "$TEMP/lib" ] && [ "$INSTALL_BIN" = "$TEMP/bin/mm" ]; }
 confirm_yes() { return 0; }; remove_net_tune() { return 0; }; iter_node_tags() { printf 'alpha\nbeta\n'; }
+node_value() { printf reality; }
+socks5_whitelist_apply() { return 0; }
 setup_live; : >"$EVENTS"; printf 'cloudflared\n' >"$CLOUDFLARED_BIN"
 uninstall_project >"${TEMP}/uninstall.out" 2>&1 || fail_test 'successful temp uninstall failed'
 [ ! -e "$BASE_DIR" ] && [ ! -e "$LIB_DIR" ] && [ ! -e "$INSTALL_BIN" ] && [ ! -e "$MIHOMO_BIN" ] || fail_test 'managed files remain after uninstall'
@@ -196,6 +203,9 @@ setup_live; unset -f stop_all_argo_nodes; iter_node_tags() { printf 'alpha\nbeta
 if uninstall_project >"${TEMP}/uninstall-scan-fail.out" 2>&1; then fail_test 'node inventory scan failure unexpectedly uninstalled'; fi
 assert_file "$INSTALL_BIN"; assert_file "$CONFIG_FILE"
 ok 'node inventory scan failure preserves installation and state files'
+iter_node_tags() { printf 'alpha\nbeta\n'; }
+stop_all_argo_nodes() { printf 'stop-all-argo\n' >>"$EVENTS"; }
+stop_service() { printf 'stop-service\n' >>"$EVENTS"; SERVICE_ACTIVE=false; }
 setup_live; : >"$EVENTS"; FAIL_SYSTEMCTL_MATCH="stop $WATCHDOG_SERVICE_NAME"; FAIL_SYSTEMCTL_ONCE=true
 if uninstall_project >"${TEMP}/uninstall-watchdog-stop-fail.out" 2>&1; then fail_test 'partial watchdog stop failure unexpectedly uninstalled'; fi
 assert_file "$INSTALL_BIN"; assert_text "$SYSTEMD_SERVICE_FILE" old-service; assert_text "$SYSTEMD_WATCHDOG_SERVICE_FILE" old-watchdog-unit; assert_text "$SYSTEMD_WATCHDOG_TIMER_FILE" old-timer
@@ -214,4 +224,23 @@ assert_file "$INSTALL_BIN"; assert_text "$SYSTEMD_SERVICE_FILE" old-service; ass
 [ "$SERVICE_ACTIVE" = true ] && [ "$SERVICE_ENABLED" = true ] && [ "$WATCHDOG_SERVICE_ACTIVE" = true ] && [ "$WATCHDOG_SERVICE_ENABLED" = true ] && [ "$WATCHDOG_TIMER_ACTIVE" = true ] && [ "$WATCHDOG_TIMER_ENABLED" = true ] || fail_test 'daemon-reload failure did not restore unit states'
 [ "$CRONTAB_CONTENT" = $'backup-job\n*/5 * * * * '"$WATCHDOG_TARGET" ] || fail_test 'daemon-reload failure changed cron'
 ok 'daemon-reload failure restores removed units byte-for-byte, unit states, and cron'
+setup_live; : >"$EVENTS"
+printf 'complete data snapshot\n' >"$BASE_DIR/additional-data"
+mkdir -p "$BASE_DIR/otter/test"; printf 'secret-state\n' >"$BASE_DIR/otter/test/token"
+rm() {
+  if [ "$*" = "-rf -- $BASE_DIR $LIB_DIR" ] && [ ! -f "$TEMP/delete-injected" ]; then
+    touch "$TEMP/delete-injected"
+    command rm -rf -- "$BASE_DIR" "$LIB_DIR"
+    return 1
+  fi
+  command rm "$@"
+}
+if uninstall_project >"$TEMP/uninstall-delete-fail.out" 2>&1; then fail_test 'partial final deletion reported success'; fi
+unset -f rm
+assert_file "$TEMP/delete-injected"
+assert_text "$BASE_DIR/additional-data" 'complete data snapshot'
+assert_text "$BASE_DIR/otter/test/token" secret-state
+assert_text "$INSTALL_BIN" old-mm; assert_text "$MIHOMO_BIN" old-mihomo; assert_text "$CONFIG_FILE" stable-state
+[ "$SERVICE_ACTIVE" = true ] && [ "$SERVICE_ENABLED" = true ] && [ "$WATCHDOG_TIMER_ACTIVE" = true ] || fail_test 'final-delete recovery did not restore lifecycle'
+ok 'partial final deletion restores the entire data tree, core, modules, units, cron and lifecycle'
 printf 'PASS: %s isolated installer audit assertions\n' "$N"

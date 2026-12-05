@@ -93,6 +93,8 @@ if [ "${1:-}" = --worker ]; then
     printf '%s\t%s' "$pid" "$birth"
   }
   argo_node_running() { managed_pid_read "$RUNTIME_DIR/$1.pid" >/dev/null; }
+  otter_stop_all() { return 0; }
+  otter_sync_all() { return 0; }
   spawn_owned() {
     local pid birth
     sleep 300 & pid=$!
@@ -280,7 +282,7 @@ run_case() {
   txn="$(find "$BASE_DIR/backups" -maxdepth 1 -type d -name '.core-transaction.*' -print -quit)"
   [ -n "$txn" ] && [ "$(stat -c '%a:%u' "$txn")" = "700:$EUID" ] || fail_test "$kind: no private recovery generation"
   case "$kind" in
-    success | child-owner)
+    success | child-owner | tune)
       [ "$status" = 0 ] && [ "$(cat "$txn/status")" = committed ] || fail_test "$kind: update did not commit"
       [ -f "$txn/assets/present.0" ] || [ "$profile" = first ] || fail_test "$kind: old binary lost"
       [ -f "$txn/state/MANIFEST.sha256" ] && [ -f "$txn/CORE-MANIFEST.sha256" ] || fail_test "$kind: state recovery materials lost"

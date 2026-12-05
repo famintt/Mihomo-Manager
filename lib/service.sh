@@ -79,6 +79,30 @@ mihomo_run() {
   mihomo_exec_as_user "${safe}" "${MIHOMO_BIN}" -d "${data}" -f "${config}"
 }
 
+# Only temporary cache writes are allowed during diagnosis; never create users,
+# initialize storage, change production permissions or touch the core data dir.
+mihomo_validate_readonly() (
+  local config="${1:-${CONFIG_FILE}}" temp safe kind uid gid
+  [ -r "$config" ] && [ ! -L "$config" ] && [ -x "$MIHOMO_BIN" ] || return 1
+  temp="$(mktemp -d)" || return 1
+  trap 'rm -rf -- "$temp"' EXIT
+  safe="${BASE_DIR}:${CERT_DIR}:$temp"
+  if [ "${MM_TEST_MODE:-0}" = 1 ] || [ "$(id -u)" != 0 ]; then
+    SAFE_PATHS="$safe" "$MIHOMO_BIN" -d "$temp" -t -f "$config"
+    return $?
+  fi
+  uid="$(id -u "$MIHOMO_SERVICE_USER" 2>/dev/null)" || return 1
+  gid="$(id -g "$MIHOMO_SERVICE_USER" 2>/dev/null)" || return 1
+  [[ "$uid" =~ ^[1-9][0-9]*$ && "$gid" =~ ^[0-9]+$ ]] || return 1
+  chown "$uid:$gid" "$temp" || return 1
+  kind="$(service_priv_drop_kind)" || return 1
+  case "$kind" in
+    setpriv) setpriv --reuid="$uid" --regid="$gid" --clear-groups -- env "SAFE_PATHS=$safe" "$MIHOMO_BIN" -d "$temp" -t -f "$config" ;;
+    su-exec) su-exec "$uid:$gid" env "SAFE_PATHS=$safe" "$MIHOMO_BIN" -d "$temp" -t -f "$config" ;;
+    su) su -s /bin/sh -c "$(service_shell_quote env "SAFE_PATHS=$safe" "$MIHOMO_BIN" -d "$temp" -t -f "$config")" "$MIHOMO_SERVICE_USER" ;;
+  esac
+)
+
 # 以服务用户执行所需的降权工具：BusyBox 的 setpriv 只管理能力位、不支持 uid/gid
 # 切换（Alpine 精简镜像常见），所以必须先做功能探测再选择，不能只看命令是否存在。
 service_shell_quote() {
@@ -393,41 +417,41 @@ kill_pid_file() {
   rm -f -- "$pid_file"
 }
 
+manager_memory_budget() {
+  local kb mb reserve available argo=0 otter=0 sub=0 weights unit
+  kb="$(effective_memory_kb)" || return 1
+  mb=$((kb / 1024)); reserve=$((mb / 4))
+  [ "$reserve" -ge 32 ] || reserve=32
+  available=$(( (mb - reserve) * 9 / 10 ))
+  [ "$available" -gt 0 ] || available=1
+  if [ -r "${NODES_FILE:-}" ]; then
+    argo="$(jq '[.[] | select(.protocol == "vless-argo")] | length' "$NODES_FILE" 2>/dev/null)" || argo=0
+    otter="$(jq '[.[] | select(.protocol == "otter")] | length' "$NODES_FILE" 2>/dev/null)" || otter=0
+  fi
+  [[ "$argo" =~ ^[0-9]+$ ]] || argo=0; [[ "$otter" =~ ^[0-9]+$ ]] || otter=0
+  if declare -F sub_enabled >/dev/null && sub_enabled; then
+    sub=1
+    [ "$(sub_mode 2>/dev/null)" != temp ] || argo=$((argo + 1))
+  fi
+  # Include an optional independent MTProxy allowance, even when it is stopped.
+  weights=$((7 + argo + otter * 2 + sub))
+  unit=$((available / weights))
+  printf 'capacity_mb=%s\nreserve_mb=%s\navailable_mb=%s\ncore_mb=%s\nargo_mb=%s\nargo_count=%s\notter_mb=%s\notter_count=%s\nsub_mb=%s\nmtp_mb=%s\n' \
+    "$mb" "$reserve" "$available" "$((unit * 6))" "$unit" "$argo" "$((unit * 2))" "$otter" "$((unit * sub))" "$unit"
+}
+
+# All component budgets share the same capacity. Go soft targets do not cap RSS.
 compute_go_mem_limit_mb() {
-  local pct="${MM_GOMEM_LIMIT_PCT:-45}"
-  local floor_mb="${MM_GOMEM_FLOOR_MB:-32}"
-  local total_kb limit_mb v
-
-  total_kb="$(awk '/^(MemTotal|MemTotal:)/ { print $2; exit }' /proc/meminfo 2>/dev/null || true)"
-  [ -n "${total_kb}" ] || total_kb=0
-
-  local f
-  for f in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.high; do
-    [ -r "${f}" ] || continue
-    v="$(tr -d ' \r\n' <"${f}" 2>/dev/null || true)"
-    [ -n "${v}" ] || continue
-    [ "${v}" = "max" ] && continue
-    [[ "${v}" =~ ^[0-9]+$ ]] || continue
-    [ "${v}" -le 0 ] && continue
-    if [ "${total_kb}" -le 0 ] || [ "$((v / 1024))" -lt "${total_kb}" ]; then
-      total_kb=$((v / 1024))
-    fi
-  done
-
-  if [ "${total_kb}" -le 0 ]; then
-    return 1
-  fi
-
-  limit_mb=$((total_kb * 1024 * pct / 100 / 1024 / 1024))
-  if [ "${limit_mb}" -lt "${floor_mb}" ]; then
-    limit_mb="${floor_mb}"
-  fi
-  printf '%s' "${limit_mb}"
+  local component="${1:-core}" mb
+  case "$component" in core|argo) ;; *) return 1 ;; esac
+  mb="$(manager_memory_budget | awk -F= -v key="${component}_mb" '$1==key {print $2}')" || return 1
+  [[ "$mb" =~ ^[0-9]+$ ]] && [ "$mb" -gt 0 ] || return 1
+  printf '%s' "$mb"
 }
 
 go_mem_limit_value() {
   local mb
-  mb="$(compute_go_mem_limit_mb 2>/dev/null || true)"
+  mb="$(compute_go_mem_limit_mb "${1:-core}" 2>/dev/null || true)"
   [ -n "${mb}" ] || return 0
   printf '%sMiB' "${mb}"
 }
@@ -624,12 +648,15 @@ create_cron_watchdog() {
 }
 
 service_state() {
+  local state rc=0
   if systemd_available; then
-    if systemctl is-active --quiet "${SERVICE_NAME}"; then
-      printf '运行中'
-    else
-      printf '已停止'
-    fi
+    state="$(systemctl is-active "${SERVICE_NAME}" 2>/dev/null)" || rc=$?
+    case "$state" in
+      active|reloading) printf '运行中' ;;
+      inactive|failed|deactivating) printf '已停止' ;;
+      activating) printf '启动中' ;;
+      *) printf '未知（服务查询失败，状态码 %s）' "$rc" ;;
+    esac
     return 0
   fi
 
@@ -637,7 +664,8 @@ service_state() {
     if rc-service "${SERVICE_NAME}" status >/dev/null 2>&1; then
       printf '运行中'
     else
-      printf '已停止'
+      rc=$?
+      case "$rc" in 3) printf '已停止' ;; *) printf '未知（服务查询失败，状态码 %s）' "$rc" ;; esac
     fi
     return 0
   fi
@@ -768,7 +796,7 @@ stop_service() {
   if systemd_available; then systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || rc=1
   elif openrc_available; then rc-service "$SERVICE_NAME" stop >/dev/null 2>&1 || rc=1; fi
   stop_mihomo_pid_file || rc=1
-  if [ "${MM_TEST_MODE:-0}" != 1 ]; then otter_stop_all || true; fi
+  if [ "${MM_TEST_MODE:-0}" != 1 ]; then otter_stop_all || rc=1; fi
   if [ "$rc" = 0 ]; then socks5_whitelist_cleanup || rc=1; fi
   return "$rc"
 }
@@ -778,7 +806,7 @@ stop_service() {
 ensure_low_memory_guard() {
   local total_kb avail_mb low_mb
   low_mb="${MM_LOW_MEM_MB:-200}"
-  total_kb="$(awk '/^(MemTotal|MemTotal:)/ { print $2; exit }' /proc/meminfo 2>/dev/null || true)"
+  total_kb="$(effective_memory_kb 2>/dev/null || true)"
   [ -n "${total_kb}" ] || return 0
   avail_mb=$((total_kb / 1024))
   if [ "${avail_mb}" -lt "${low_mb}" ]; then
@@ -823,7 +851,9 @@ reload_service() {
 # 固定 10 次会误判“数据面就绪失败”并回滚（BR-Oracle-nat 实测连续两次）。
 mm_default_readiness_retries() {
   local mem_kb=0 meminfo="${MM_MEMINFO_FILE:-/proc/meminfo}"
-  if [ -r "${meminfo}" ]; then
+  if [ -z "${MM_MEMINFO_FILE:-}" ]; then
+    mem_kb="$(effective_memory_kb)" || mem_kb=0
+  elif [ -r "${meminfo}" ]; then
     mem_kb="$(awk '/^MemTotal:/{print $2; exit}' "${meminfo}" 2>/dev/null || printf 0)"
   fi
   if [[ "${mem_kb}" =~ ^[0-9]+$ ]] && [ "${mem_kb}" -gt 0 ] && [ "${mem_kb}" -lt 262144 ]; then
@@ -876,17 +906,18 @@ await_tcp_ports() {
 # 未监听时明确报出端口（端口冲突/绑定失败定位）；纯 UDP（hy2/tuic）节点
 # 与全 UDP 部署跳过（TCP 探活不适用，进程存活由 watchdog 保证）。
 verify_data_plane_ready() {
-  local rows tag protocol port tcp_ports="" udp_ports="" tcp_count udp_count attempt all_ok p rc=0
+  local rows tag protocol port tcp_ports="" udp_ports="" tcp_count=0 udp_count=0 attempt all_ok p rc=0
   [ -f "$NODES_FILE" ] || return 0
   rows="$(node_meta_bulk)" || { print_err "无法读取节点元数据进行就绪检查。"; return 1; }
   while IFS=$'\t' read -r tag protocol port _argo; do
     [ -n "$tag" ] || continue
     [[ "$port" =~ ^[1-9][0-9]*$ ]] && [ "$port" -le 65535 ] || { print_err "节点 $tag 端口无效。"; return 1; }
-    tcp_probeable_protocol "$protocol" && tcp_ports="$tcp_ports $port"
-    udp_probeable_protocol "$protocol" && udp_ports="$udp_ports $port"
+    case "$protocol" in snell|otter|vless-reality|vless-xudp|vless-ws-tls|anytls|vless-argo|socks5|hy2|tuic-v5) ;; *) print_err "未知协议无法验收：$tag"; return 1 ;; esac
+    if tcp_probeable_protocol "$protocol"; then tcp_ports="$tcp_ports $port"; tcp_count=$((tcp_count + 1)); fi
+    if udp_probeable_protocol "$protocol" || { [ "$protocol" = otter ] && [ "$(node_value "$tag" otter_quic)" != 0 ]; }; then
+      udp_ports="$udp_ports $port"; udp_count=$((udp_count + 1))
+    fi
   done <<< "$rows"
-  tcp_count="$(tcp_probeable_node_count)" || return 1
-  udp_count="$(udp_node_count)" || return 1
   if [ "$tcp_count" -gt 0 ]; then await_tcp_ports 127.0.0.1 "${tcp_ports# }" "${MM_READINESS_RETRIES:-$(mm_default_readiness_retries)}" || rc=1; fi
   if [ "$udp_count" -gt 0 ]; then
     command_exists ss || command_exists netstat || { print_err "UDP 就绪检查需要 ss 或 netstat。"; return 1; }
@@ -961,7 +992,9 @@ start_service() {
     fi
   fi
   if [ "${MM_TEST_MODE:-0}" != 1 ] && ! otter_sync_all; then
-    print_warn "部分 otter 侧车节点未能启动，请检查：systemctl status \$(otter_unit_name <tag>) 或节点日志。"
+    print_err "必需 otter 侧车未能就绪，核心更新失败；请检查本项目节点日志。"
+    stop_service || true
+    return 1
   fi
   if [ "${MM_TEST_MODE:-0}" != 1 ]; then verify_data_plane_ready || { stop_service || true; return 1; }; fi
   if [ "${MM_DEFER_WATCHDOG_ENABLE:-0}" != 1 ] && ! ensure_watchdog_enabled; then

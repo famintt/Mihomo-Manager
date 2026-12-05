@@ -20,7 +20,7 @@ get_tcp_buffer_cap_mb() {
   if [[ "${NET_TUNE_MEM_KB:-}" =~ ^[0-9]+$ ]] && [ "${NET_TUNE_MEM_KB}" -gt 0 ]; then
     mem_kb="${NET_TUNE_MEM_KB}"
   else
-    mem_kb="$(awk '/MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null)"
+    mem_kb="$(effective_memory_kb)"
   fi
   if ! [[ "${mem_kb}" =~ ^[0-9]+$ ]]; then
     printf '%s' 32
@@ -41,7 +41,7 @@ manager_tcp_mem_pages() {
   if [[ "${NET_TUNE_MEM_KB:-}" =~ ^[0-9]+$ ]] && [ "${NET_TUNE_MEM_KB}" -gt 0 ]; then
     mem_kb="${NET_TUNE_MEM_KB}"
   else
-    mem_kb="$(awk '/MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null)"
+    mem_kb="$(effective_memory_kb)"
   fi
   [[ "${mem_kb}" =~ ^[0-9]+$ ]] && [ "${mem_kb}" -gt 0 ] || mem_kb=262144
   page_size="$(getconf PAGESIZE 2>/dev/null || printf '4096')"

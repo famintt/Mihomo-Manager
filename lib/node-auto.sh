@@ -521,6 +521,16 @@ auto_install() {
   "" | temp | worker | substore) ;;
   *) print_err "sub_mode 仅支持 temp、worker 或 substore。"; return 2 ;;
   esac
+  if [ -n "${sub_machine:-}" ]; then
+    local normalized_machine
+    normalized_machine="$(sub_machine)" || { print_err "sub_machine 无效：需 1–64 位 ASCII 字母、数字、下划线或连字符，首位必须为字母或数字。"; return 2; }
+    if [ "$normalized_machine" != "$sub_machine" ]; then print_info "订阅机器 ID 已规范为小写：$normalized_machine"; fi
+    export sub_machine="$normalized_machine"
+  fi
+  if [ "$requested_sub_mode" = substore ] && [ "${sub_shared:-0}" = 1 ]; then
+    print_err "共享全量覆盖已禁用：请每机器使用独立 sub_machine/source，并在服务端聚合。旧全局快照不会作为新目标删除依据。"
+    return 2
+  fi
 
   if ! auto_has_node_env; then
     print_err "未检测到任何节点环境变量（vlrt / wspt / tupt / anypt / hypt / snpt / otpt / socks5pt / argo），放弃安装。"
@@ -554,6 +564,20 @@ auto_install() {
     ensure_singbox_ready || { auto_install_abort; return 1; }
     core_prepared=true
     print_info "核心准备已完成；后续节点失败将恢复至此状态，已安装的依赖和核心会保留。"
+  fi
+
+  # A present core says nothing about the dependencies of newly requested nodes.
+  # Prepare and validate Argo before backup/publication, including CLI add on an
+  # installation that previously used only direct protocols.
+  local needs_cloudflared=false request_sub="" dependency_sub_mode
+  if grep -q '^vless-argo ' <<<"$spec"; then needs_cloudflared=true; fi
+  request_sub="$(env_var sub)" || { auto_install_abort; return 1; }
+  dependency_sub_mode="${requested_sub_mode:-$(get_setting sub_mode temp)}"
+  case "${request_sub,,}" in
+    1|on|yes|true) [ "$dependency_sub_mode" != temp ] || needs_cloudflared=true ;;
+  esac
+  if [ "$needs_cloudflared" = true ]; then
+    ensure_cloudflared_ready || { print_err "Argo 依赖准备失败，尚未修改节点。"; auto_install_abort; return 1; }
   fi
 
   # Append and replace share the same exact-snapshot rollback boundary.

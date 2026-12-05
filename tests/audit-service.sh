@@ -9,9 +9,14 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REAL_MIHOMO_BIN="${MIHOMO_BIN:-}"
 TEST_ROOT="$(mktemp -d /tmp/mm-service-test.XXXXXXXX)"
 export BASE_DIR="$TEST_ROOT/etc" LIB_DIR="$TEST_ROOT/lib" MM_TEST_MODE=1
+export INSTALL_BIN="$TEST_ROOT/bin/mm"
 export LOCK_ROOT="$TEST_ROOT/locks" LOCK_FILE="$TEST_ROOT/locks/shared.lock"
 export PUBLIC_IP_CACHE=8.8.8.8
 source "$ROOT_DIR/mm.sh"
+MTP_BIN="$TEST_ROOT/bin/mtp"
+otter_sync_all() { return 0; }
+otter_stop_all() { return 0; }
+core_version_matches_pin() { return 0; }
 cleanup() { release_lock; rm -rf -- "$TEST_ROOT"; }
 trap cleanup EXIT
 RESULTS="$TEST_ROOT/results"
@@ -85,6 +90,7 @@ ok "core working directory is confined to data" test "$(mihomo_data_dir)" = "$BA
   MM_DEFER_WATCHDOG_ENABLE=1
   systemctl() { printf "%s\n" "$*" >>"$TEST_ROOT/systemctl"; }
   rc-update() { printf "%s\n" "$*" >>"$TEST_ROOT/rc-update"; }
+  rc-service() { printf "%s\n" "$*" >>"$TEST_ROOT/rc-service"; }
   go_mem_limit_value() { printf 64MiB; }
   go_gc_requested() { return 1; }
   ok "systemd templates generate without host service mutation" create_systemd_units
@@ -528,6 +534,7 @@ ok "降权命令行引号转义保持原参数" shell_quote_roundtrip
   sanitize_permissions() { wd_call sanitize; }
   ensure_log_rotation() { wd_call logs; }
   reconcile_state() { wd_call reconcile; }
+  ensure_otter_nodes() { wd_call otter; }
   ensure_singbox() { wd_call recover; }
   ensure_argo_nodes() { wd_call argo; }
   ensure_sub() { wd_call sub; }
@@ -540,27 +547,27 @@ ok "降权命令行引号转义保持原参数" shell_quote_roundtrip
   WD_LOCK_FAIL=0 WD_FAIL=init_storage
   : >"$WD_TRACE"
   no "watchdog propagates storage initialization failure" watchdog_main
-  ok "watchdog stops immediately after failed storage initialization" test "$(<"$WD_TRACE")" = $'lock\ntraps\ninit_storage'
+  ok "watchdog stops immediately after failed storage initialization and releases lock" test "$(<"$WD_TRACE")" = $'lock\ntraps\ninit_storage\nunlock'
   WD_FAIL=reconcile
   : >"$WD_TRACE"
   no "watchdog propagates reconciliation failure" watchdog_main
-  ok "failed reconciliation cannot reach recovery or metrics" test "$(<"$WD_TRACE")" = $'lock\ntraps\ninit_storage\nsanitize\nlogs\nreconcile'
+  ok "failed reconciliation cannot reach recovery or metrics" test "$(<"$WD_TRACE")" = $'lock\ntraps\ninit_storage\nsanitize\nlogs\nreconcile\nunlock'
   WD_FAIL=recover
   : >"$WD_TRACE"
   no "watchdog propagates core recovery failure" watchdog_main
-  ok "failed core recovery cannot reach Argo or metrics" test "$(<"$WD_TRACE")" = $'lock\ntraps\ninit_storage\nsanitize\nlogs\nreconcile\nrecover'
+  ok "failed core recovery cannot reach Argo or metrics" test "$(<"$WD_TRACE")" = $'lock\ntraps\ninit_storage\nsanitize\nlogs\nreconcile\notter\nrecover\nunlock'
   WD_FAIL=argo
   : >"$WD_TRACE"
   no "watchdog propagates tunnel recovery failure" watchdog_main
-  ok "failed tunnel recovery cannot write metrics" test "$(<"$WD_TRACE")" = $'lock\ntraps\ninit_storage\nsanitize\nlogs\nreconcile\nrecover\nargo'
+  ok "failed tunnel recovery cannot write metrics" test "$(<"$WD_TRACE")" = $'lock\ntraps\ninit_storage\nsanitize\nlogs\nreconcile\notter\nrecover\nargo\nunlock'
   WD_FAIL=sub
   : >"$WD_TRACE"
   no "watchdog propagates subscription recovery failure" watchdog_main
-  ok "failed subscription recovery cannot write metrics" test "$(<"$WD_TRACE")" = $'lock\ntraps\ninit_storage\nsanitize\nlogs\nreconcile\nrecover\nargo\nsub'
+  ok "failed subscription recovery cannot write metrics" test "$(<"$WD_TRACE")" = $'lock\ntraps\ninit_storage\nsanitize\nlogs\nreconcile\notter\nrecover\nargo\nsub\nunlock'
   WD_FAIL=""
   : >"$WD_TRACE"
   ok "successful watchdog round releases the acquired lock" watchdog_main
-  ok "watchdog orders mutations after lock and releases last" test "$(<"$WD_TRACE")" = $'lock\ntraps\ninit_storage\nsanitize\nlogs\nreconcile\nrecover\nargo\nsub\nmetrics\nsanitize\nunlock'
+  ok "watchdog orders mutations after lock and releases last" test "$(<"$WD_TRACE")" = $'lock\ntraps\ninit_storage\nsanitize\nlogs\nreconcile\notter\nrecover\nargo\nsub\nmetrics\nsanitize\nunlock'
   ok "watchdog round never calls runtime installers" test ! -e "$WD_INSTALL"
 )
 # Optional kernel validation uses an explicitly supplied, previously verified executable.

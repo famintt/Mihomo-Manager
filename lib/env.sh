@@ -63,7 +63,7 @@ _SYSTEM_PORTS=""
 
 # 模块统一加载：source 顺序即依赖顺序，mm.sh / watchdog.sh / 安装校验共用。
 # 开发态优先读 SOURCE_ROOT（源码目录），否则读安装态 LIB_DIR。
-MM_MODULES=(env io fmt storage settings network cert render links node-add node-spec node-auto node-cmd argo otter tune speedtest service sub sub-report install menu cli-add cli)
+MM_MODULES=(env io fmt resources storage settings network cert render links node-add node-spec node-auto node-cmd argo otter tune speedtest service sub sub-report install menu cli-add cli)
 
 mm_module_path() {
   local m="$1"
@@ -185,6 +185,9 @@ handle_common_exit() {
   trap - EXIT ERR
   # Recovery owns the process now; a second signal must not interrupt restoration.
   trap '' INT TERM
+  if [ -n "${_UNINSTALL_TRANSACTION_DIR:-}" ] && [ "${_UNINSTALL_TRANSACTION_OWNER:-}" = "${BASHPID}" ]; then
+    if ! declare -F uninstall_rollback >/dev/null 2>&1 || ! uninstall_rollback; then exit_code=1; fi
+  fi
   if [ -n "${_CORE_TRANSACTION_DIR:-}" ] && [ "${_CORE_TRANSACTION_OWNER:-}" = "${BASHPID}" ]; then
     if ! declare -F install_core_rollback >/dev/null 2>&1 || ! install_core_rollback; then exit_code=1; fi
   fi

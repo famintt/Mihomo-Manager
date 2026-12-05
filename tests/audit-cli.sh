@@ -42,12 +42,16 @@ ok 'CLI add rejects missing, option-like, malformed, out-of-range ports and prot
 if cli_normalize_port 999999999999999999999 >/dev/null 2>&1; then fail 'oversized port accepted'; fi
 ok 'port normalization is bounded decimal'
 MIHOMO_BIN="$TEST_DIR/mihomo"; CONFIG_FILE="$TEST_DIR/config.yaml"; SCRIPT_VERSION=1.2.7
+BASE_DIR="$TEST_DIR"; NODES_FILE="$TEST_DIR/nodes.json"
+printf '{}\n' >"$NODES_FILE"
 : > "$MIHOMO_BIN"; chmod +x "$MIHOMO_BIN"; printf 'mixed-port: 7890\n' > "$CONFIG_FILE"
 init_storage() { :; }
 service_state() { printf '运行中'; }
-mihomo_validate() { [ "$#" = 1 ] && [ "$1" = "$CONFIG_FILE" ] || return 1; printf '%s' "$1" > "$TEST_DIR/validated"; }
+mihomo_validate_readonly() { [ "$#" = 1 ] && [ "$1" = "$CONFIG_FILE" ] || return 1; printf '%s' "$1" > "$TEST_DIR/validated"; }
+resource_memory_snapshot() { :; }; manager_memory_budget() { :; }
+iter_node_tags() { :; }; verify_data_plane_ready() { :; }
 cli_doctor >/dev/null || fail 'doctor accepted valid service configuration'
-assert_eq "$CONFIG_FILE" "$(<"$TEST_DIR/validated")" 'doctor uses mihomo_validate with config path'
+assert_eq "$CONFIG_FILE" "$(<"$TEST_DIR/validated")" 'doctor uses read-only validator with config path'
 manager_env_or_setting() { printf '%s' "${TEST_WL_FLAG:-}"; }
 ufw() { if [ "$1" = status ]; then printf 'Status: active\n'; else printf '%s\n' "$*" >> "$TEST_DIR/fw.calls"; fi; }
 cli_fw_backend() { printf ufw; }

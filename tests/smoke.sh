@@ -500,7 +500,7 @@ assert_eval_true "rotate_log_file 产生轮转文件" '[ -f "${big_file}.1" ]'
 
 # --- v0.2.17：GOMEMLIMIT 计算 / DoH 域名确认 / 多源下载 ---
 assert_eval_true "compute_go_mem_limit_mb 输出正整数" 'v="$(compute_go_mem_limit_mb)"; [[ "${v}" =~ ^[0-9]+$ ]] && [ "${v}" -gt 0 ]'
-assert_eval_true "compute_go_mem_limit_mb 不低于下限" 'v="$(MM_GOMEM_FLOOR_MB=9999 compute_go_mem_limit_mb)"; [ "${v}" = "9999" ]'
+assert_eval_true "compute_go_mem_limit_mb 不接受超容量地板" 'v="$(MM_GOMEM_FLOOR_MB=9999 compute_go_mem_limit_mb)"; [ "$v" -gt 0 ] && [ "$v" -lt 9999 ]'
 assert_eval_true "go_mem_limit_value 带 MiB 后缀" 'v="$(go_mem_limit_value)"; [ -z "${v}" ] || [[ "${v}" =~ ^[0-9]+MiB$ ]]'
 assert_eval_true "argo_domain_resolvable 公网域名可解析" 'argo_domain_resolvable cloudflare.com'
 # 拒绝性断言仅在 DoH 可达环境执行：双源均不可达时函数按设计 fail-open 放行
@@ -800,6 +800,7 @@ wipe_records
 # Host service managers and firewall state are exercised in audit-service.sh.
 # This suite checks node orchestration with a deterministic lifecycle boundary.
 ensure_singbox_ready() { init_storage; }
+ensure_cloudflared_ready() { :; }
 start_service() { mihomo_validate "${CONFIG_FILE}" >/dev/null; }
 stop_service() { return 0; }
 reload_service() { start_service; }
@@ -1074,7 +1075,7 @@ assert_eval_true "cloudflared 默认通道为 latest" 'grep -qE "^CLOUDFLARED_CH
 assert_eval_true "cloudflared 通道解析器存在" 'declare -F cloudflared_resolve_target >/dev/null'
 assert_eval_true "cloudflared pin 缓存可写可读" 'cloudflared_record_digest 2099.1.1 amd64 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa && cloudflared_cached_digest 2099.1.1 amd64 | grep -q "^aa"'
 assert_eval_true "latest 通道命中缓存摘要" 'out="$(cloudflared_latest_tag() { printf 2099.1.1; }; CLOUDFLARED_CHANNEL=latest; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; a="${out%%|*}"; r="${out#*|}"; b="${r%%|*}"; c="${r#*|}"; [ "$a" = 2099.1.1 ] && [ "$b" = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ] && [ "$c" = latest ]'
-assert_eval_true "latest 新版本走 TOFU" 'out="$(cloudflared_latest_tag() { printf 2099.2.2; }; CLOUDFLARED_CHANNEL=latest; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; a="${out%%|*}"; r="${out#*|}"; b="${r%%|*}"; c="${r#*|}"; [ "$a" = 2099.2.2 ] && [ -z "$b" ] && [ "$c" = tofu ]'
+assert_eval_true "latest 新版本显式允许 TOFU" 'out="$(cloudflared_latest_tag() { printf 2099.2.2; }; CLOUDFLARED_CHANNEL=latest; CLOUDFLARED_ALLOW_TOFU=1; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; a="${out%%|*}"; r="${out#*|}"; b="${r%%|*}"; c="${r#*|}"; [ "$a" = 2099.2.2 ] && [ -z "$b" ] && [ "$c" = tofu ]'
 assert_eval_true "pin 通道不查询最新版" 'out="$(cloudflared_latest_tag() { return 1; }; CLOUDFLARED_CHANNEL=pin; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; a="${out%%|*}"; r="${out#*|}"; b="${r%%|*}"; c="${r#*|}"; [ "$c" = pin ]'
 assert_eval_true "README 声明月度更新要求" 'grep -q "每月至少检查一次" "${ROOT_DIR}/README.md"'
 assert_eval_true "fake-IP 地址被识别为非真实解析" 'argo_addr_is_fake_ip 198.18.1.12'

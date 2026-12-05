@@ -146,6 +146,8 @@ ensure_singbox() {
   probe_fail_escalate
 }
 
+ensure_otter_nodes() { MM_OTTER_NO_INSTALL=1 otter_sync_all; }
+
 ensure_argo_nodes() {
   local rows tag protocol port mode fail=0
   [ -f "${NODES_FILE}" ] || return 0
@@ -210,15 +212,10 @@ watchdog_main() {
     return 1
   fi
   setup_common_traps
-  init_storage || rc=1
-  sanitize_permissions || rc=1
-  ensure_log_rotation || rc=1
-  reconcile_state || rc=1
-  ensure_singbox || rc=1
-  ensure_argo_nodes || rc=1
-  ensure_sub || rc=1
-  write_metrics_line || rc=1
-  sanitize_permissions || rc=1
+  # A failed state/recovery prerequisite must not reach later mutations or metrics.
+  if ! init_storage || ! sanitize_permissions || ! ensure_log_rotation ||
+    ! reconcile_state || ! ensure_otter_nodes || ! ensure_singbox || ! ensure_argo_nodes || ! ensure_sub ||
+    ! write_metrics_line || ! sanitize_permissions; then rc=1; fi
   release_lock
   return "${rc}"
 }

@@ -139,7 +139,7 @@
       width: 180px; padding: 7px 8px; font-size: 13px; flex: none;
       background: var(--button-bg-dark); border: 1px solid var(--line); border-radius: 8px;
     }
-    input[type="text"], select, textarea {
+    input[type="text"], input[type="password"], select, textarea {
       width: 100%;
       background: var(--input-bg);
       border: 1px solid var(--line);
@@ -150,7 +150,7 @@
       outline: none;
       transition: border-color .2s;
     }
-    input[type="text"]:focus, select:focus, textarea:focus { border-color: var(--acc); }
+    input[type="text"]:focus, input[type="password"]:focus, select:focus, textarea:focus { border-color: var(--acc); }
     input::placeholder { color: var(--sub); opacity: .65; }
     input:disabled { opacity: .4; cursor: not-allowed; }
     select { font-family: inherit; cursor: pointer; }
@@ -211,7 +211,8 @@
     .hint-inline { position: absolute; right: 50px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--sub); white-space: nowrap; pointer-events: none; max-width: 156px; overflow: hidden; text-overflow: ellipsis; }
 
     footer { margin-top: 26px; text-align: center; font-size: 13px; color: var(--sub); line-height: 1.8; }
-  </style>
+    #command-plan { overflow-wrap:anywhere; } input, select, textarea { min-width:0; max-width:100%; } :focus-visible { outline:2px solid var(--acc); outline-offset:3px; }
+</style>
 </head>
 <body>
 <div class="wrap">
@@ -399,7 +400,7 @@
         <div class="row">
           <label>UUID <span class="pill">uuid</span></label>
           <div class="ctl">
-            <input type="text" id="uuid" placeholder="留空自动生成（VLESS/TUIC 共用）">
+            <input type="password" id="uuid" placeholder="留空自动生成（VLESS/TUIC 共用）">
             <button type="button" class="mini" id="gen-uuid">生成</button>
           </div>
         </div>
@@ -410,7 +411,7 @@
         <div class="row">
           <label>密码 <span class="pill">passwd</span></label>
           <div class="ctl">
-            <input type="text" id="passwd" placeholder="留空自动生成（AnyTLS/HY2/TUIC）">
+            <input type="password" id="passwd" placeholder="留空自动生成（AnyTLS/HY2/TUIC）">
             <button type="button" class="mini" id="gen-passwd">生成</button>
           </div>
         </div>
@@ -502,7 +503,7 @@
         </div>
         <div class="row">
           <label>隧道 Token <span class="pill">agk</span></label>
-          <input type="text" id="agk" placeholder="ey 开头字符串或 {…} JSON">
+          <input type="password" id="agk" placeholder="ey 开头字符串或 {…} JSON">
         </div>
         </div>
         <div class="sep"></div>
@@ -535,7 +536,7 @@
           <div class="row">
             <label>SOCKS5 密码 <span class="pill">socks5_password</span></label>
             <div class="ctl">
-              <input type="text" id="socks5-password" placeholder="留空随机生成，或点右侧按钮">
+              <input type="password" id="socks5-password" placeholder="留空随机生成，或点右侧按钮">
               <button type="button" class="mini" id="gen-s5pass">生成</button>
             </div>
           </div>
@@ -581,11 +582,11 @@
         <div id="sub-worker-only">
         <div class="row">
           <label>订阅读取凭据 <span class="pill">sub_read_token</span></label>
-          <input type="text" id="sub-read-token" autocomplete="off" placeholder="独立 URL-safe 随机值，至少 22 位">
+          <input type="password" id="sub-read-token" autocomplete="off" placeholder="独立 URL-safe 随机值，至少 22 位">
         </div>
         <div class="row">
           <label>设备上报凭据 <span class="pill">sub_report_token</span></label>
-          <input type="text" id="sub-report-token" autocomplete="off" placeholder="与读取凭据不同的随机值，至少 22 位">
+          <input type="password" id="sub-report-token" autocomplete="off" placeholder="与读取凭据不同的随机值，至少 22 位">
         </div>
         <p class="note" id="sub-validation" role="status" aria-live="polite"></p>
         <p class="note">
@@ -609,12 +610,12 @@
           </div>
           <div class="row">
             <label>Sub-Store Admin Token <span class="pill">sub_token</span></label>
-            <input type="text" id="sub-token" autocomplete="off" placeholder="Sub-Store Admin Token">
+            <input type="password" id="sub-token" autocomplete="off" placeholder="Sub-Store Admin Token">
           </div>
           <div class="row">
             <label>共享订阅模式 <span class="pill">sub_shared</span></label>
             <div class="ctl">
-              <input type="checkbox" id="sub-shared" checked>
+              <input type="checkbox" id="sub-shared" disabled>
               <span class="hint-inline">所有机器写入同一个共享订阅</span>
             </div>
           </div>
@@ -637,7 +638,7 @@
               </select>
             </div>
           </div>
-          <p class="note">Sub-Store 直报：填写后端根地址和 Admin Token；Cloudflare Native 使用 /api/sources 并自动生成下载链接。上报前会读取远端并合并同订阅的其它机器。</p>
+          <p class="note">Sub-Store 直报：填写后端根地址和 Admin Token；Cloudflare Native 使用 /api/sources 并自动生成下载链接。每台机器必须使用独立 source/订阅名，仅允许一个写入者；在服务端集合中聚合。共享全量覆盖已禁用，旧快照不会自动迁移为新目标归属证明。</p>
         </div>
         </div>
       </section>
@@ -698,8 +699,9 @@
           <button id="import-cancel" class="ghost" type="button">收起</button>
         </div>
       </div>
+      <p id="command-plan" role="status" aria-live="polite"></p>
       <textarea id="cmd" readonly spellcheck="false" aria-label="生成的 SSH 一键命令"></textarea>
-      <p class="hint">提示：整段复制粘贴到 SSH 终端回车即可执行（支持快捷键 Ctrl/Cmd+Enter 快速复制）。字符串值已用英文单引号包裹，含特殊字符的密码也不会被截断；留空的项目不会出现在命令里。</p>
+      <p class="hint">提示：预览默认遮蔽秘密；“复制命令”会复制真实凭据，请妥善保存。复制后粘贴到 SSH 终端回车即可执行（支持快捷键 Ctrl/Cmd+Enter 快速复制）。字符串值已用英文单引号包裹，含特殊字符的密码也不会被截断；留空的项目不会出现在命令里。</p>
     </section>
   </div>
   <div id="aria-toast" class="toast" role="status" aria-live="polite" style="display:none"></div>
@@ -862,7 +864,7 @@
   }
 
   /* ---------------- 命令生成 ---------------- */
-  function buildSbm() {
+  function buildSbm(preview) {
     var tail = val('mm-tail') || 'ins';
     var envs = [];
     // MTProxy：独立 Go 版，端口变量 mtpt；与下方 mihomo 协议无关
@@ -943,7 +945,7 @@
       var subDomain = val('sub-domain');
       var readToken = val('sub-read-token');
       var reportToken = val('sub-report-token');
-      var machine = val('sub-machine');
+      var machine = val('sub-machine').toLowerCase();
       var subError = validateSubConfig(subDomain, readToken, reportToken, machine);
       var subStatus = $id('sub-validation');
       if (subStatus) subStatus.textContent = subError;
@@ -964,9 +966,10 @@
       envs.push(['sub_token', qv(storeToken)]);
       envs.push(['sub_api', qv(val('sub-api') || 'cloudflare')]);
       envs.push(['sub_target', qv(val('sub-target') || 'SingBox')]);
-      var storeMachine = val('sub-machine');
+      var storeMachine = val('sub-machine').toLowerCase();
+      if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(storeMachine)) return '';
       if (storeMachine) envs.push(['sub_machine', qv(storeMachine)]);
-      var shared = $id('sub-shared') && $id('sub-shared').checked;
+      var shared = false;
       if (shared) {
         envs.push(['sub_shared', "'1'"]);
         var sharedName = val('sub-shared-name');
@@ -977,6 +980,10 @@
     } else {
       var subStatusOff = $id('sub-validation');
       if (subStatusOff) subStatusOff.textContent = '';
+    }
+    if (preview) {
+      var secretKeys = /^(uuid|passwd|agk|socks5_password|reality_private|key_b64|sub_token|sub_read_token|sub_report_token)$/;
+      envs = envs.map(function (entry) { return [entry[0], secretKeys.test(entry[0]) ? "'[已遮蔽]'" : entry[1]]; });
     }
     return wrapCmd(envs, tail);
   }
@@ -1082,7 +1089,7 @@
         if (el) el.value = vars[k];
       }
     });
-    if (vars.sub_shared === '1' && $id('sub-shared')) $id('sub-shared').checked = true;
+    if (vars.sub_shared === '1') showToast('旧共享全量覆盖已禁用，请为本机器配置独立 source。');
     if (/\bmm\s+(ins|rep)\b/.test(text)) {
       var cf = $id('cmd-form'); if (cf) cf.value = 'mm';
     }
@@ -1099,7 +1106,9 @@
 
   function regen() {
     validateForm();
-    $id('cmd').value = buildSbm();
+    $id('cmd').value = buildSbm(true);
+    var plan = $id('command-plan');
+    if (plan) plan.textContent = (val('mm-tail') === 'rep' ? '覆盖计划：清空已有节点并按本页重建。' : '追加计划：保留已有节点并添加本页节点。') + ' 协议端口：' + ['vlrt','anypt','tupt','hypt','snpt','otpt','wspt','argo_pt','socks5pt','mtpt'].filter(function (id) { return !!val(id); }).map(function (id) { return id + '=' + val(id); }).join('，') + '。复制结果包含真实凭据。';
   }
 
   /* ---------------- 状态联动 ---------------- */
@@ -1176,6 +1185,7 @@
     var workerBox = $id('sub-worker-only'); if (workerBox) workerBox.style.display = worker ? '' : 'none';
     var storeBox = $id('sub-store-only'); if (storeBox) storeBox.style.display = store ? '' : 'none';
     var shared = $id('sub-shared');
+    if (shared) { shared.disabled = true; shared.checked = false; }
     var sharedRow = $id('sub-shared-row');
     if (sharedRow) sharedRow.style.display = shared && shared.checked && store ? '' : 'none';
   }
@@ -1233,7 +1243,10 @@
   $id('gen-s5pass').addEventListener('click', function () { $id('socks5-password').value = genPassword(); regen(); });
 
   $id('copy').addEventListener('click', async function () {
-    flashBtn($id('copy'), await copyText($id('cmd').value));
+    if (document.querySelector('.invalid')) { document.querySelector('.invalid').focus(); showToast('请先修正端口错误。'); return; }
+    if (!buildSbm()) { showToast('请先修正配置错误并填写机器 ID。'); return; }
+    if (val('mm-tail') === 'rep' && !window.confirm('覆盖会清空已有节点并按当前计划重建。确认复制覆盖命令？')) return;
+    flashBtn($id('copy'), await copyText(buildSbm()));
   });
   $id('reset').addEventListener('click', function () { location.reload(); });
 
