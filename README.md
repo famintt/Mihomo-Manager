@@ -4,6 +4,11 @@
 
 面向常用 mihomo 内核的管理脚本：安装核心、添加节点、生成分享链接、自动保活一体化，支持 VLESS-Vision-Reality / VLESS-WS-TLS / AnyTLS / VLESS-Argo / TUIC v5 / Hysteria2 / SOCKS5；并附带独立的 **MTProxy（Go mtg）** 管理脚本。
 
+## v1.4.3 审计整改：cloudflared 模式枚举与网页默认动作
+
+- `prepare_cloudflared_candidate` 改为显式枚举 `tofu|pin|latest|sha256`，未知模式直接拒绝；`tofu` 由 `CLOUDFLARED_ALLOW_TOFU` 控制（默认 1）。
+- 网页命令生成器默认动作改为 `ins`（追加式），覆盖式需显式选择。
+
 ## v1.4.2 cloudflared 跟随最新版时的解析修复
 
 - `cloudflared_resolve_target` 输出改为以 `|` 分隔三段：`版本|摘要|模式`，避免空摘要被 Bash `read` 折叠。

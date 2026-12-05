@@ -469,11 +469,19 @@ prepare_cloudflared_candidate() {
   [[ "$version" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ && "$asset" =~ ^[A-Za-z0-9._-]+$ ]] || {
     print_err 'cloudflared 版本或资产名无效。'; return 1;
   }
-  if [ "$mode" != tofu ]; then
-    [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || {
-      print_err 'cloudflared 缺少可信 SHA256 摘要，拒绝安装。'; return 1;
-    }
-  fi
+  case "$mode" in
+    tofu)
+      [ "${CLOUDFLARED_ALLOW_TOFU:-1}" = 1 ] || { print_err 'cloudflared 新版本尚无可信摘要，且 CLOUDFLARED_ALLOW_TOFU=0。'; return 1; }
+      ;;
+    pin|latest|sha256)
+      [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || {
+        print_err 'cloudflared 缺少可信 SHA256 摘要，拒绝安装。'; return 1;
+      }
+      ;;
+    *)
+      print_err "cloudflared 未知校验模式：${mode}。"; return 1
+      ;;
+  esac
   mkdir -p "$dir" || return 1
   urls+=("https://github.com/cloudflare/cloudflared/releases/download/$version/$asset")
   [ -z "${CLOUDFLARED_MIRROR_BASE:-}" ] || urls+=("$CLOUDFLARED_MIRROR_BASE/$asset")
