@@ -37,7 +37,7 @@ main() {
     ;;
   status)
     require_root
-    cli_status
+    cli_status "${@:2}"
     ;;
   doctor)
     require_root
@@ -50,16 +50,40 @@ main() {
   logs)
     require_root
     init_storage
-    if [ -s "${BASE_DIR}/logs/mihomo.log" ]; then
-      tail -n "${2:-100}" "${BASE_DIR}/logs/mihomo.log"
-    else
-      print_warn "日志不存在：${BASE_DIR}/logs/mihomo.log"
-    fi
+    case "${2:-}" in
+      --prev)
+        if [ -s "${BASE_DIR}/logs/mihomo.log.prev" ]; then
+          tail -n "${3:-100}" "${BASE_DIR}/logs/mihomo.log.prev"
+        else
+          print_warn "历史崩溃日志不存在：${BASE_DIR}/logs/mihomo.log.prev"
+        fi
+        ;;
+      -f|--follow)
+        if [ -f "${BASE_DIR}/logs/mihomo.log" ]; then
+          tail -n "${3:-100}" -f "${BASE_DIR}/logs/mihomo.log"
+        else
+          print_warn "日志不存在：${BASE_DIR}/logs/mihomo.log"
+        fi
+        ;;
+      *)
+        if [ -s "${BASE_DIR}/logs/mihomo.log" ]; then
+          tail -n "${2:-100}" "${BASE_DIR}/logs/mihomo.log"
+        else
+          print_warn "日志不存在：${BASE_DIR}/logs/mihomo.log"
+        fi
+        ;;
+    esac
     ;;
   log_stop)
     require_root
     init_storage
-    if [ -s "${BASE_DIR}/logs/stop_reason.log" ]; then
+    if [ "${2:-}" = "--prev" ]; then
+      if [ -s "${BASE_DIR}/logs/stop_reason.prev.log" ]; then
+        cat "${BASE_DIR}/logs/stop_reason.prev.log"
+      else
+        print_warn "没有上一次停止原因日志。"
+      fi
+    elif [ -s "${BASE_DIR}/logs/stop_reason.log" ]; then
       cat "${BASE_DIR}/logs/stop_reason.log"
     else
       print_warn "没有停止原因日志。"

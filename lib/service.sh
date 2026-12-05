@@ -756,8 +756,15 @@ socks5_whitelist_apply() {
 }
 
 stop_service() {
-  local log_file="${BASE_DIR}/logs/mihomo.log" reason_file="${BASE_DIR}/logs/stop_reason.log" rc=0
-  if [ -s "$log_file" ]; then tail -n 50 "$log_file" >"$reason_file" 2>/dev/null || true; chmod 600 "$reason_file" 2>/dev/null || true; fi
+  local log_file="${BASE_DIR}/logs/mihomo.log" reason_file="${BASE_DIR}/logs/stop_reason.log" prev_file="${BASE_DIR}/logs/stop_reason.prev.log" rc=0
+  if [ -s "$log_file" ]; then
+    if [ -s "$reason_file" ] && [ ! -L "$reason_file" ]; then
+      cp -p -- "$reason_file" "$prev_file" 2>/dev/null || true
+      chmod 600 "$prev_file" 2>/dev/null || true
+    fi
+    tail -n 50 "$log_file" >"$reason_file" 2>/dev/null || true
+    chmod 600 "$reason_file" 2>/dev/null || true
+  fi
   if systemd_available; then systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || rc=1
   elif openrc_available; then rc-service "$SERVICE_NAME" stop >/dev/null 2>&1 || rc=1; fi
   stop_mihomo_pid_file || rc=1
@@ -830,18 +837,35 @@ mm_default_readiness_retries() {
 # 每次探活 1s 超时、间隔 1s）。UDP 节点不在此列（见 verify_data_plane_ready）。
 await_tcp_ports() {
   local host="$1" port_list="$2" tries="${3:-${MM_READINESS_RETRIES:-$(mm_default_readiness_retries)}}"
-  local attempt port all_ok
+  local attempt port all_ok job
+  local -a ports=() jobs=()
   [ -n "${port_list}" ] || return 0
   [[ "${tries}" =~ ^[1-9][0-9]*$ ]] || tries="$(mm_default_readiness_retries)"
+  for port in ${port_list}; do
+    [[ "${port}" =~ ^[0-9]+$ ]] && ports+=("${port}")
+  done
+  [ "${#ports[@]}" -gt 0 ] || return 0
   for ((attempt = 1; attempt <= tries; attempt++)); do
     all_ok=1
-    for port in ${port_list}; do
-      [[ "${port}" =~ ^[0-9]+$ ]] || continue
-      if ! probe_tcp_port "${host}" "${port}" 1; then
-        all_ok=0
-        break
-      fi
-    done
+    if [ "${#ports[@]}" -gt 1 ] && [ "${#ports[@]}" -le 16 ]; then
+      jobs=()
+      for port in "${ports[@]}"; do
+        (probe_tcp_port "${host}" "${port}" 1 >/dev/null 2>&1) &
+        jobs+=("$!")
+      done
+      for job in "${jobs[@]}"; do
+        if ! wait "${job}" 2>/dev/null; then
+          all_ok=0
+        fi
+      done
+    else
+      for port in "${ports[@]}"; do
+        if ! probe_tcp_port "${host}" "${port}" 1; then
+          all_ok=0
+          break
+        fi
+      done
+    fi
     [ "${all_ok}" = 1 ] && return 0
     sleep 1
   done

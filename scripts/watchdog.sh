@@ -129,6 +129,10 @@ probe_fail_escalate() {
     return 0
   fi
   rm -f -- "${fail_file}" || return 1
+  if [ -s "${LOG_DIR}/mihomo.log" ] && [ ! -L "${LOG_DIR}/mihomo.log" ] && [ ! -L "${LOG_DIR}/mihomo.log.prev" ]; then
+    cp -p -- "${LOG_DIR}/mihomo.log" "${LOG_DIR}/mihomo.log.prev" 2>/dev/null || true
+    chmod 600 "${LOG_DIR}/mihomo.log.prev" 2>/dev/null || true
+  fi
   clash_api_dump_connections || true
   restart_singbox
 }
@@ -170,6 +174,7 @@ probe_token_tunnel() {
   fi
   [[ "${limit}" =~ ^[1-9][0-9]*$ ]] || return 1
   fail_file="${RUNTIME_DIR}/${tag}.tunnel_probe_fail"
+  [ ! -L "${fail_file}" ] || return 1
   fails="$(tr -dc '0-9' <"${fail_file}" 2>/dev/null || true)"
   fails="${fails:-0}"
   [[ "${fails}" =~ ^[0-9]+$ ]] || fails=0
@@ -197,6 +202,7 @@ write_metrics_line() {
 }
 
 watchdog_main() {
+  local rc=0
   require_root || return 1
   require_bash4 || return 1
   if ! try_acquire_lock; then
@@ -204,16 +210,17 @@ watchdog_main() {
     return 1
   fi
   setup_common_traps
-  init_storage || return 1
-  sanitize_permissions || return 1
-  ensure_log_rotation || return 1
-  reconcile_state || return 1
-  ensure_singbox || return 1
-  ensure_argo_nodes || return 1
-  ensure_sub || return 1
-  write_metrics_line || return 1
-  sanitize_permissions || return 1
+  init_storage || rc=1
+  sanitize_permissions || rc=1
+  ensure_log_rotation || rc=1
+  reconcile_state || rc=1
+  ensure_singbox || rc=1
+  ensure_argo_nodes || rc=1
+  ensure_sub || rc=1
+  write_metrics_line || rc=1
+  sanitize_permissions || rc=1
   release_lock
+  return "${rc}"
 }
 
 if [ "${MM_TEST_MODE:-0}" != 1 ]; then

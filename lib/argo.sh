@@ -334,10 +334,21 @@ argo_edge_ip_version() {
 # 地址后直接建立 TCP 连接。优先解析族内地址 + bash /dev/tcp（不依赖 nc 的 -4/-6，BusyBox
 # nc 不支持族参数）；getent 无族参数（部分 busybox）时以 curl 双保险回退。
 probe_edge_family() {
-  local fam="$1" ip
+  local fam="$1" ip code=""
   case "${fam}" in 4 | 6) ;; *) return 1 ;; esac
+  if [ "${fam}" = "6" ]; then
+    if command_exists curl; then
+      code="$(curl -q -s --ipv6 --connect-timeout 4 --max-time 6 -o /dev/null -w '%{http_code}' \
+        "https://region1.v2.argotunnel.com/" 2>/dev/null || true)"
+      [[ "${code}" =~ ^[1-5][0-9]{2}$ ]] && return 0
+    fi
+    if command_exists nc; then
+      timeout 4 nc -6 -z -w 3 region1.v2.argotunnel.com 443 >/dev/null 2>&1 && return 0
+    fi
+    return 1
+  fi
   ip="$(getent "ahostsv${fam}" region1.v2.argotunnel.com 2>/dev/null | awk 'NR==1{print $1}' || true)"
-  if [ -n "${ip}" ] && command_exists timeout; then
+  if [ -n "${ip}" ] && [[ "${ip}" != *:* ]] && command_exists timeout; then
     timeout 4 bash -c 'exec 3<>"/dev/tcp/$1/443"' bash "${ip}" >/dev/null 2>&1
     return $?
   fi
@@ -394,8 +405,21 @@ cloudflared_record_digest() {
 
 cloudflared_installed_version() {
   local out
-  out="$("${CLOUDFLARED_BIN}" version 2>/dev/null | head -n 1 || true)"
-  printf '%s' "${out#cloudflared version }"
+  if [ ! -x "${CLOUDFLARED_BIN}" ]; then
+    printf '未安装（仅 Argo 节点需要）'
+    return 0
+  fi
+  if [ -n "${CLOUDFLARED_VERSION_CACHE:-}" ]; then
+    printf '%s' "${CLOUDFLARED_VERSION_CACHE}"
+    return 0
+  fi
+  if command_exists timeout; then
+    out="$(timeout 5 "${CLOUDFLARED_BIN}" version 2>/dev/null | head -n 1 || true)"
+  else
+    out="$("${CLOUDFLARED_BIN}" version 2>/dev/null | head -n 1 || true)"
+  fi
+  CLOUDFLARED_VERSION_CACHE="${out#cloudflared version }"
+  printf '%s' "${CLOUDFLARED_VERSION_CACHE}"
 }
 
 # Require the installed executable and the command line emitted by this

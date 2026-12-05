@@ -59,6 +59,7 @@ EOF
       "$uuid" "$host" "$port" "$reality_server" "$public_key" "$short_id" "$name"
     ;;
   vless-xudp)
+    short_id="${short_id%%,*}"
     {
       read -r reality_server_enc
       read -r public_key_enc

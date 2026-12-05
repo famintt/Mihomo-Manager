@@ -1011,7 +1011,7 @@ OPENRC_SERVICE_FILE|/etc/init.d/mihomo-manager|root
 SBM_UNINSTALL_TABLE
   [ -d "$BASE_DIR" ] || return 1
   [ -d "$LIB_DIR" ] || return 1
-  for entry in '/usr/local/etc/mihomo-manager /usr/local/lib/mihomo-manager'; do
+  for entry in /usr/local/etc/mihomo-manager /usr/local/lib/mihomo-manager; do
     uninstall_no_mounts "$entry" || return 1
   done
   for name in SYSTEMD_SERVICE_FILE SYSTEMD_WATCHDOG_SERVICE_FILE SYSTEMD_WATCHDOG_TIMER_FILE; do
@@ -1023,7 +1023,10 @@ SBM_UNINSTALL_TABLE
 uninstall_project() {
   local tag tags="" acquired=false failed=0 txn="" recovery_failed=0
   local service_active=false service_enabled=false watchdog_service_active=false watchdog_service_enabled=false watchdog_timer_active=false watchdog_timer_enabled=false
-  [ -z "${_AUTO_ROLLBACK_DIR:-}" ] || { print_err "存在未提交状态事务，拒绝卸载。"; return 1; }
+  [ -z "${_AUTO_ROLLBACK_DIR:-}${_CORE_TRANSACTION_DIR:-}${_CORE_RECOVERY_FAILED_DIR:-}" ] || {
+    print_err "存在未提交或未完整恢复的事务，拒绝卸载。"
+    return 1
+  }
   if ! confirm_yes "这将卸载 ${PROJECT_NAME}，是否继续？"; then print_info "已取消卸载。"; return 1; fi
   if ! uninstall_preflight; then
     print_err "卸载前置校验未通过：安装路径与预期不一致（被改写、被符号链接顶替、落在挂载点上，或服务单元被覆盖）。已拒绝删除，请人工核对后再操作。"

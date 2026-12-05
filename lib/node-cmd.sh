@@ -77,22 +77,20 @@ delete_all_nodes() {
 
 print_node_list() {
   local idx=1
-  local tag protocol name port public_ip
+  local tag protocol name port public_ip rows
   if [ -n "$(manager_env_or_setting "direct_host" "")" ] || [ -n "$(manager_env_or_setting "server_ip" "")" ]; then
     public_ip=""
   else
     public_ip="$(get_public_ip)"
   fi
-  while IFS= read -r tag; do
+  rows="$(jq -r 'to_entries[] | [.key, (.value.protocol // "" | tostring | gsub("[\t\r\n]"; " ")), (.value.name // "" | tostring | gsub("[\t\r\n]"; " ")), ((.value.port // "") | tostring)] | @tsv' "${NODES_FILE}" 2>/dev/null || true)"
+  while IFS=$'\t' read -r tag protocol name port; do
     [ -n "${tag}" ] || continue
-    protocol="$(node_value "$tag" "protocol")"
-    name="$(node_value "$tag" "name")"
-    port="$(node_value "$tag" "port")"
     echo "${idx}. ${name} | ${protocol} | 端口: ${port}"
     echo "   标识: ${tag}"
     echo "   链接: $(build_share_link "$tag" "$public_ip")"
     idx=$((idx + 1))
-  done < <(iter_node_tags)
+  done <<<"${rows}"
 
   if [ "${idx}" -eq 1 ]; then
     echo "当前没有节点。"
@@ -178,19 +176,26 @@ delete_node() {
 }
 
 show_status() {
-  local count installed_version
+  local count installed_version cc qdisc
   init_storage
   count="$(jq 'length' "${NODES_FILE}" 2>/dev/null || printf '0')"
   installed_version="${MIHOMO_VERSION#v}"
   if [ -x "${MIHOMO_BIN}" ]; then
-    installed_version="$("${MIHOMO_BIN}" -v 2>/dev/null | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 | tr -d 'v' || true)"
+    if command_exists timeout; then
+      installed_version="$(timeout 5 "${MIHOMO_BIN}" -v 2>/dev/null | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 | tr -d 'v' || true)"
+    else
+      installed_version="$("${MIHOMO_BIN}" -v 2>/dev/null | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 | tr -d 'v' || true)"
+    fi
     installed_version="${installed_version:-${MIHOMO_VERSION#v}}"
   fi
+  cc="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || printf '未知')"
+  qdisc="$(sysctl -n net.core.default_qdisc 2>/dev/null || printf '未知')"
   echo
   echo "项目名称：${PROJECT_NAME}"
   echo "当前版本：${SCRIPT_VERSION}"
   echo "服务状态：$(service_state)"
   echo "节点数量：${count}"
+  echo "网络拥塞：${cc} / ${qdisc}"
   if systemd_available; then
     if systemd_timer_active; then
       echo "守护定时器：active (下次触发已调度)"
@@ -206,9 +211,9 @@ show_status() {
   echo "cloudflared 版本：$(cloudflared_installed_version)"
   # 1.2：可观测面处于开态时展示实时连接汇总（本地 127.0.0.1 的 clash_api）
   if clash_api_enabled; then
-    local _conns
-    if _conns="$(clash_api_conn_summary 2>/dev/null || true)"; then
-      echo "实时连接：${_conns}"
+    local _conns=""
+    if _conns="$(clash_api_conn_summary)"; then
+      echo "实时连接：${_conns:-0 连接}"
     else
       echo "实时连接：不可用（mihomo 未运行或可观测面未启用）"
     fi

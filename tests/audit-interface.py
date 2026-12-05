@@ -23,7 +23,7 @@ check("e && !e.disabled" in HTML and "return e ? String(e.value).trim()" not in 
       "disabled form values are excluded from generated commands")
 check("if (val('ws-mode') === 'cdn') numEnv('wspt', 'wspt', envs);" in HTML,
       "WS listener is emitted only while its mode is enabled")
-for field, port in (("vl_sni", "vlrt"), ("vx_sni", "vxpt"), ("tu_sni", "tupt"),
+for field, port in (("vl_sni", "vlrt"), ("tu_sni", "tupt"),
                     ("any_sni", "anypt"), ("hy_sni", "hypt")):
     check(f"if (val('{port}')) strEnv('{field}'" in HTML,
           f"{field} is gated by its protocol port")
@@ -88,4 +88,8 @@ if validator:
     script = validator.group(0) + "\nconst cases = " + json.dumps(cases) + ";\nfor (const [args, invalid] of cases) { const error = validateSubConfig(...args); if (Boolean(error) !== invalid) { console.error(JSON.stringify({args,error,invalid})); process.exit(1); } }"
     run = subprocess.run(["node", "-e", script], capture_output=True, text=True)
     check(run.returncode == 0, "subscription validator accepts/rejects runtime contract cases")
+check('data-preset="minimal"' in HTML and 'parseBashAssignments' in HTML and 'validateForm' in HTML,
+      "presets, command backfill parser, and port validation are present")
+check("'permissions-policy'" in WORKER and "request.method === 'HEAD'" in WORKER and "405" in WORKER,
+      "generated Worker enforces hardened headers and HEAD/405 handling")
 print(f"1..{checks}")

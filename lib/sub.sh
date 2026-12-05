@@ -176,6 +176,7 @@ name = token + ".txt"
 path = os.path.join(root, name)
 if os.path.islink(root) or not os.path.isdir(root):
     raise SystemExit(2)
+chrooted = False
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_HEAD(self): self._serve(True)
     def do_GET(self): self._serve(False)
@@ -208,7 +209,6 @@ class Server(http.server.HTTPServer):
         connection.settimeout(5)
         return connection, address
 server = Server(("127.0.0.1", port), Handler)
-chrooted = False
 if os.geteuid() == 0:
     account = pwd.getpwnam("nobody")
     os.chroot(root)
@@ -251,7 +251,7 @@ sub_build_file() {
   chmod 600 "$(sub_links_file)" "$(sub_file)"
   if [ "${mode}" = temp ]; then
     public_file="${public}/${token}.txt"
-    [ ! -L "${public_file}" ] || { rm -f "${public_tmp:-}"; return 1; }
+    [ ! -L "${public_file}" ] || return 1
     for entry in "${public}"/* "${public}"/.[!.]* "${public}"/..?*; do
       [ -e "${entry}" ] || [ -L "${entry}" ] || continue
       [ "${entry}" = "${public_file}" ] && continue
