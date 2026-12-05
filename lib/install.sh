@@ -1112,7 +1112,49 @@ SBM_UNINSTALL_TABLE
   return 0
 }
 
-# The snapshot lives outside BASE_DIR so the final deletion can be rolled back.
+uninstall_recovery_root_prepare() {
+  local root="${MM_UNINSTALL_RECOVERY_ROOT:-/var/lib/mihomo-manager/recovery}" owner=fixture fs
+  root="${root%/}"
+  [ "$EUID" != 0 ] || owner=root
+  case "$root/" in "$BASE_DIR/"*|"$LIB_DIR/"*) print_err '卸载恢复目录必须位于项目删除范围之外。'; return 1 ;; esac
+  uninstall_path_guard "$root" "$root" "$owner" || { print_err "卸载恢复目录路径不安全：$root"; return 1; }
+  [ ! -e "$root" ] || [ -d "$root" ] || return 1
+  if [ -e "$root" ]; then [ "$(stat -c %u "$root")" = "$EUID" ] || return 1; fi
+  install -d -m 0700 "$root" || return 1
+  uninstall_path_guard "$root" "$root" "$owner" && [ "$(stat -c '%u:%a' "$root")" = "$EUID:700" ] || return 1
+  fs="$(stat -f -c %T "$root")" || return 1
+  case "$fs" in tmpfs|ramfs) print_err "卸载恢复目录不能位于易失内存文件系统：$root ($fs)"; return 1 ;; esac
+  printf '%s\n' "$root"
+}
+
+uninstall_space_check() {
+  local root="$1" path size total=0 available required
+  # Include duplicate project/full copies; reserve 10% plus 16MiB for metadata.
+  for path in "$BASE_DIR" "$MIHOMO_BIN" "$LIB_DIR" "$INSTALL_BIN" "${MTP_BIN:-/usr/local/bin/mtp}" "$WATCHDOG_TARGET" "$UPSTREAM_ENV" "$SYSTEMD_SERVICE_FILE" "$SYSTEMD_WATCHDOG_SERVICE_FILE" "$SYSTEMD_WATCHDOG_TIMER_FILE" "$OPENRC_SERVICE_FILE"; do
+    [ -e "$path" ] || continue
+    size="$(du -sk "$path")" || return 1; size="${size%%[[:space:]]*}"
+    [[ "$size" =~ ^[0-9]+$ ]] || return 1
+    total=$((total + size))
+  done
+  available="$(df -Pk "$root" | awk 'NR == 2 {print $4}')" || return 1
+  [[ "$available" =~ ^[0-9]+$ ]] || { print_err "无法读取卸载恢复目录可用空间：$root"; return 1; }
+  required=$((total + total / 10 + 16384))
+  if [ "$available" -lt "$required" ]; then
+    print_err "卸载快照空间不足：$root 需要至少 ${required}KiB，可用 ${available}KiB；尚未停止服务。"
+    return 1
+  fi
+}
+
+uninstall_snapshot_cleanup() {
+  local txn="$1" root="${MM_UNINSTALL_RECOVERY_ROOT:-/var/lib/mihomo-manager/recovery}"
+  root="${root%/}"
+  case "$txn" in "$root"/.uninstall.*) ;; *) return 1 ;; esac
+  [ -d "$txn" ] && [ ! -L "$txn" ] && [ "$(stat -c %u "$txn")" = "$EUID" ] || return 1
+  rm -rf -- "$txn"
+}
+
+# Full recovery data lives on persistent storage outside BASE_DIR. The manager
+# lock stays in /run; putting copies there can exhaust a small tmpfs or lose them.
 uninstall_snapshot() {
   local txn="$1" path tag tags unit i=0 special
   mkdir -m 0700 "$txn/project" "$txn/full" "$txn/otter-units" || return 1
@@ -1177,7 +1219,7 @@ uninstall_restore() {
 }
 
 uninstall_project() {
-  local acquired=false failed=0 txn="" path
+  local acquired=false failed=0 txn="" path recovery_root
   [ -z "${_AUTO_ROLLBACK_DIR:-}${_CORE_TRANSACTION_DIR:-}${_CORE_RECOVERY_FAILED_DIR:-}" ] || {
     print_err "存在未提交或未完整恢复的事务，拒绝卸载。"; return 1;
   }
@@ -1186,10 +1228,13 @@ uninstall_project() {
   if [ "${LOCK_HELD:-false}" != true ] || [ "${LOCK_OWNER_PID:-}" != "$BASHPID" ]; then acquire_lock || return 1; acquired=true; fi
   # Close the check/acquire gap before any snapshot or stop operation.
   if ! uninstall_preflight; then [ "$acquired" != true ] || release_lock; return 1; fi
-  txn="$(mktemp -d "$LOCK_ROOT/.uninstall.XXXXXX")" || { [ "$acquired" != true ] || release_lock; return 1; }
+  recovery_root="$(uninstall_recovery_root_prepare)" && uninstall_space_check "$recovery_root" || { [ "$acquired" != true ] || release_lock; return 1; }
+  txn="$(mktemp -d "$recovery_root/.uninstall.XXXXXX")" || { [ "$acquired" != true ] || release_lock; return 1; }
   chmod 0700 "$txn" || { [ "$acquired" != true ] || release_lock; return 1; }
   if ! uninstall_snapshot "$txn"; then
-    print_err "完整卸载快照失败；尚未停止服务，保留安装与快照：$txn"
+    print_err "完整卸载快照失败；尚未停止服务，安装保留。恢复目录：$recovery_root"
+    df -Pk "$recovery_root" >&2 || true
+    uninstall_snapshot_cleanup "$txn" || print_warn "不完整快照清理失败，保留：$txn"
     [ "$acquired" != true ] || release_lock; return 1
   fi
   # Keep a guard in the owning process; common EXIT/INT/TERM traps invoke rollback.
@@ -1229,7 +1274,7 @@ uninstall_project() {
   if ! printf '%s\n' committed >"$txn/status"; then uninstall_rollback || true; [ "$acquired" != true ] || release_lock; return 1; fi
   _UNINSTALL_TRANSACTION_DIR=""; _UNINSTALL_TRANSACTION_OWNER=""
   if declare -F remove_net_tune >/dev/null 2>&1; then remove_net_tune || print_warn "保留无法确认归属的 sysctl 文件。"; fi
-  rm -rf -- "$txn" || print_warn "卸载已完成；私有恢复快照仍保留：$txn"
+  uninstall_snapshot_cleanup "$txn" || print_warn "卸载已完成；私有恢复快照仍保留：$txn"
   [ "$acquired" != true ] || release_lock
   print_ok "项目已卸载；保留独立 MTProxy 和可能共用的 cloudflared。"
 }
@@ -1242,7 +1287,10 @@ uninstall_rollback() {
   uninstall_restore "$txn" || failed=1
   if [ "$failed" = 0 ]; then
     printf '%s\n' rolled-back >"$txn/status" || failed=1
+  fi
+  if [ "$failed" = 0 ]; then
     print_warn "卸载失败；已恢复安装文件及先前活动组件。临时隧道重启后域名可能改变。"
+    uninstall_snapshot_cleanup "$txn" || print_warn "已完成回滚，快照清理失败，保留：$txn"
   else
     _CORE_RECOVERY_FAILED_DIR="$txn"
     print_err "卸载恢复未完成，拒绝报告成功；私有恢复资料保留：$txn"

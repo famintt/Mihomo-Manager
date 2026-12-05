@@ -4,10 +4,12 @@
 set -eEuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEMP="$(mktemp -d)"
-trap 'rm -rf -- "${TEMP}"' EXIT
+RECOVERY_TEMP="$(mktemp -d /var/tmp/mm-audit-recovery.XXXXXX)"
+trap 'rm -rf -- "${TEMP}" "${RECOVERY_TEMP}"' EXIT
 export BASE_DIR="${TEMP}/etc" LIB_DIR="${TEMP}/lib" INSTALL_BIN="${TEMP}/bin/mm"
 export MIHOMO_BIN="${TEMP}/bin/mihomo" MTP_BIN="${TEMP}/bin/mtp" CLOUDFLARED_BIN="${TEMP}/bin/cloudflared"
 export LOCK_ROOT="${TEMP}/locks" LOCK_FILE="${TEMP}/locks/mm.lock" LOCK_TIMEOUT=0
+export MM_UNINSTALL_RECOVERY_ROOT="${RECOVERY_TEMP}/persistent-recovery"
 export CONFIG_FILE="${BASE_DIR}/config.yaml" NODES_FILE="${BASE_DIR}/nodes.json"
 export SECRETS_FILE="${BASE_DIR}/secrets.json" SETTING_FILE="${BASE_DIR}/settings.json"
 export CERT_DIR="${BASE_DIR}/certs" UPSTREAM_ENV="${LIB_DIR}/upstream.env"
@@ -21,7 +23,7 @@ SYSTEMD_WATCHDOG_SERVICE_FILE="${TEMP}/units/watchdog.service"
 SYSTEMD_WATCHDOG_TIMER_FILE="${TEMP}/units/watchdog.timer"
 export OPENRC_SERVICE_FILE="${TEMP}/units/openrc-mm"
 N=0
-fail_test() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+fail_test() { printf 'FAIL: %s\n' "$*" >&2; if [ -f "$TEMP/uninstall.out" ]; then cat "$TEMP/uninstall.out" >&2; fi; exit 1; }
 ok() { N=$((N + 1)); printf 'ok %s - %s\n' "${N}" "$*"; }
 reject() { local label="$1"; shift; if "$@" >"${TEMP}/rejected.out" 2>"${TEMP}/rejected.err"; then fail_test "unexpected success: ${label}"; fi; ok "${label}"; }
 assert_file() { [ -f "$1" ] || fail_test "missing expected file: $1"; }
@@ -243,4 +245,35 @@ assert_text "$BASE_DIR/otter/test/token" secret-state
 assert_text "$INSTALL_BIN" old-mm; assert_text "$MIHOMO_BIN" old-mihomo; assert_text "$CONFIG_FILE" stable-state
 [ "$SERVICE_ACTIVE" = true ] && [ "$SERVICE_ENABLED" = true ] && [ "$WATCHDOG_TIMER_ACTIVE" = true ] || fail_test 'final-delete recovery did not restore lifecycle'
 ok 'partial final deletion restores the entire data tree, core, modules, units, cron and lifecycle'
+if find "$MM_UNINSTALL_RECOVERY_ROOT" -maxdepth 1 -type d -name '.uninstall.*' | grep -q .; then fail_test 'completed rollback retained full snapshots'; fi
+if find "$LOCK_ROOT" -maxdepth 1 -type d -name '.uninstall.*' | grep -q .; then fail_test 'full snapshots were placed in the lock directory'; fi
+ok 'completed rollback cleans its full snapshot and leaves no recovery payload in volatile lock storage'
+setup_live; : >"$EVENTS"
+df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted\nfixture 100 100 0 100%% /fixture\n'; }
+if uninstall_project >"$TEMP/uninstall-space-fail.out" 2>&1; then fail_test 'insufficient space unexpectedly started uninstall'; fi
+unset -f df
+assert_file "$INSTALL_BIN"; assert_text "$CONFIG_FILE" stable-state
+[ "$SERVICE_ACTIVE" = true ] && [ "$WATCHDOG_TIMER_ACTIVE" = true ] || fail_test 'space failure stopped components'
+if grep -Eq '^(stop-service|stop-all-argo|systemctl stop)' "$EVENTS"; then fail_test 'space failure reached stop operations'; fi
+grep -Fq '可用 0KiB' "$TEMP/uninstall-space-fail.out" || fail_test 'space failure omitted available capacity'
+ok 'space preflight reports required/available capacity before any stop or deletion'
+setup_live; : >"$EVENTS"
+cp() {
+  local target="${*: -1}"
+  case "$target" in "$MM_UNINSTALL_RECOVERY_ROOT"/.uninstall.*/full/0) printf partial >"$target"; return 1 ;; esac
+  command cp "$@"
+}
+if uninstall_project >"$TEMP/uninstall-copy-fail.out" 2>&1; then fail_test 'failed full snapshot started uninstall'; fi
+unset -f cp
+[ "$SERVICE_ACTIVE" = true ] && [ "$WATCHDOG_TIMER_ACTIVE" = true ] || fail_test 'copy failure stopped components'
+if find "$MM_UNINSTALL_RECOVERY_ROOT" -maxdepth 1 -type d -name '.uninstall.*' | grep -q .; then fail_test 'incomplete snapshot accumulated after copy failure'; fi
+ok 'a failed full copy cleans the incomplete snapshot while preserving running components'
+setup_live; : >"$EVENTS"
+stop_service() { return 1; }
+uninstall_restore() { return 1; }
+if uninstall_project >"$TEMP/uninstall-restore-fail.out" 2>&1; then fail_test 'incomplete recovery unexpectedly succeeded'; fi
+case "${_CORE_RECOVERY_FAILED_DIR:-}" in "$MM_UNINSTALL_RECOVERY_ROOT"/.uninstall.*) ;; *) fail_test 'incomplete recovery lacks persistent path';; esac
+[ -f "$_CORE_RECOVERY_FAILED_DIR/.ready" ] && [ "$(stat -c %a "$_CORE_RECOVERY_FAILED_DIR")" = 700 ] || fail_test 'private recovery materials missing'
+[ "$(stat -c %a "$MM_UNINSTALL_RECOVERY_ROOT")" = 700 ] || fail_test 'persistent recovery root is not private'
+ok 'incomplete recovery retains its verified full snapshot only in private persistent storage'
 printf 'PASS: %s isolated installer audit assertions\n' "$N"
