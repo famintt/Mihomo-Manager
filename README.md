@@ -4,10 +4,10 @@
 
 面向常用 mihomo 内核的管理脚本：安装核心、添加节点、生成分享链接、自动保活一体化，支持 VLESS-Vision-Reality / VLESS-WS-TLS / AnyTLS / VLESS-Argo / TUIC v5 / Hysteria2 / SOCKS5；并附带独立的 **MTProxy（Go mtg）** 管理脚本。
 
-## v1.4.1 cloudflared 跟随最新版时的解析修复
+## v1.4.2 cloudflared 跟随最新版时的解析修复
 
-- `cloudflared_resolve_target` 输出改为 TAB 分隔三段（`版本\t摘要\t模式`），避免空摘要被 Bash `read` 折叠。
-- 安装与事务式安装两处读取端统一 `IFS=$'\t' read -r version expected mode` 并校验 `mode`。
+- `cloudflared_resolve_target` 输出改为以 `|` 分隔三段：`版本|摘要|模式`，避免空摘要被 Bash `read` 折叠。
+- 安装与事务式安装两处读取端统一 `IFS='|' read -r version expected mode` 并校验 `mode`。
 - 冒烟测试按字段断言，覆盖新版本首次出现（TOFU）场景。
 
 ## v1.3.10 菜单合并：安装/更新一步到位

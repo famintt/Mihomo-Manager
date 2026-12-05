@@ -464,7 +464,7 @@ prepare_cloudflared_candidate() {
   arch="$(detect_arch)" || { print_err '不支持当前 CPU 架构。'; return 1; }
   asset="${CLOUDFLARED_ASSET[$arch]:-}"
   [ -n "$asset" ] || { print_err '未配置当前架构的 cloudflared 资产。'; return 1; }
-  IFS=$'\t' read -r version expected mode < <(cloudflared_resolve_target "$arch" "$asset")
+  IFS='|' read -r version expected mode < <(cloudflared_resolve_target "$arch" "$asset")
   [ -n "$mode" ] || { print_err "cloudflared 通道解析缺少模式字段（内部错误）。"; return 1; }
   [[ "$version" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ && "$asset" =~ ^[A-Za-z0-9._-]+$ ]] || {
     print_err 'cloudflared 版本或资产名无效。'; return 1;
@@ -510,7 +510,8 @@ install_mihomo_core() {
   return "$result"
 }
 
-# 输出 TAB 分隔的三段：<version>\t<digest|空>\t<pin|latest|tofu>（用 TAB 以免空摘要被 read 吞掉）。
+# 输出以 | 分隔的三段：<version>|<digest|空>|<pin|latest|tofu>。
+# 必须用非空白分隔符：TAB 属于 IFS 空白，连续两个 TAB 会像空格一样被折叠，空摘要仍会被吞掉。
 # 网络失败、无缓存摘要时都给出确定的回退路径，绝不裸装未校验二进制。
 cloudflared_resolve_target() {
   local arch="$1" asset="$2" version expected latest cached
@@ -518,25 +519,25 @@ cloudflared_resolve_target() {
   expected="${CLOUDFLARED_SHA256_OVERRIDE:-}"
   [ -n "$expected" ] || expected="${CLOUDFLARED_SHA256[$arch]:-}"
   if [ "${CLOUDFLARED_CHANNEL:-pin}" != "latest" ]; then
-    printf '%s\t%s\tpin\n' "$version" "$expected"
+    printf '%s|%s|pin\n' "$version" "$expected"
     return 0
   fi
   latest="$(cloudflared_latest_tag 2>/dev/null || true)"
   if [ -z "$latest" ]; then
     print_warn "无法获取 cloudflared 最新版本（网络或 git 不可用），使用固定版本 ${version}。"
-    printf '%s\t%s\tpin\n' "$version" "$expected"
+    printf '%s|%s|pin\n' "$version" "$expected"
     return 0
   fi
   if [ "$latest" = "$version" ]; then
-    printf '%s\t%s\tpin\n' "$version" "$expected"
+    printf '%s|%s|pin\n' "$version" "$expected"
     return 0
   fi
   cached="$(cloudflared_cached_digest "$latest" "$arch" 2>/dev/null || true)"
   if [ -n "$cached" ]; then
-    printf '%s\t%s\tlatest\n' "$latest" "$cached"
+    printf '%s|%s|latest\n' "$latest" "$cached"
     return 0
   fi
-  printf '%s\t%s\ttofu\n' "$latest" ""
+  printf '%s|%s|tofu\n' "$latest" ""
 }
 
 
