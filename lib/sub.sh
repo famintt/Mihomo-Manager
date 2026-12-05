@@ -280,7 +280,7 @@ sub_worker_url() {
 # Credentials are written only to a private temporary curl config (0600); no
 # token is placed in curl's argv or saved in sub_url/settings.
 sub_report() {
-  local base machine report_token read_url payload links_hash hash cfg response status url url_file
+  local base machine report_token read_url payload links_hash hash cfg response status url url_file expected_hash manual
   base="$(sub_worker_base)" || { print_err 'Worker sub_domain 必须是 HTTPS origin 或 DNS 主机名。'; return 1; }
   machine="$(sub_machine)" || { print_err 'sub_machine 无效或缺失。'; return 1; }
   report_token="$(sub_report_token)" || { print_err 'Worker sub_report_token 无效、缺失或与 read token 重用。'; return 1; }
@@ -299,6 +299,13 @@ sub_report() {
     rm -f -- "${cfg}" "${response}"
     return 1
   fi
+  expected_hash="$(tr -d '[:space:]' <"${payload}" | sha256sum | awk '{print $1}')" || { rm -f "${cfg}" "${response}"; return 1; }
+  if ! jq -e --arg hash "${expected_hash}" 'type == "object" and .ok == true and .hash == $hash and (.changed | type == "boolean") and ((.changed == false and (has("nodes") | not)) or (.nodes | type == "number" and . >= 0 and . == floor)) and (.manual | type == "boolean")' "${response}" >/dev/null 2>&1; then
+    print_err 'Worker 未确认本次上报内容（成功标志、摘要或节点回执无效）。'
+    rm -f -- "${cfg}" "${response}"
+    return 1
+  fi
+  manual="$(jq -r '.manual' "${response}")" || { rm -f "${cfg}" "${response}"; return 1; }
   links_hash="$(sub_content_hash "$(sub_links_file)")" || { rm -f "${cfg}" "${response}"; return 1; }
   hash="$(sub_content_hash "${payload}")" || { rm -f "${cfg}" "${response}"; return 1; }
   url_file="$(sub_url_file)"
@@ -307,7 +314,19 @@ sub_report() {
   set_setting sub_hash "${hash}" || { rm -f "${cfg}" "${response}"; return 1; }
   set_setting sub_links_hash "${links_hash}" || { rm -f "${cfg}" "${response}"; return 1; }
   rm -f -- "${cfg}" "${response}"
+  if [ "${manual}" = true ]; then
+    print_warn 'Worker 已保存自动上报，但当前机器启用了手工覆盖，客户端仍会读取手工节点；请在 Worker 管理端核对。'
+    return 1
+  fi
   print_ok "订阅已通过 Worker 上报：${read_url}"
+  sub_worker_formats "${read_url}"
+}
+
+# Worker formats have different protocol support. Keep the traditional URL stable
+# and expose the raw/OTTO choices explicitly instead of silently filtering nodes.
+sub_worker_formats() {
+  local url="$1"
+  printf '全量原始节点：%s?format=links\nOTTO / Clash（含 Otter、Snell）：%s?format=clash&otter=1&snell=all\n' "$url" "$url"
 }
 
 sub_local_port() {
@@ -586,6 +605,10 @@ sub_status() {
     echo "临时域名：$(get_setting sub_temp_domain '未生成')"
   fi
   echo "订阅链接：${url:-未生成}"
+  if [ "${mode}" = worker ] && [ -n "${url}" ]; then
+    sub_worker_formats "${url}"
+    echo '默认 Base64 格式仅包含客户端通用 URI；Snell 与 Otter 请使用对应格式并确认客户端支持。'
+  fi
 }
 
 ensure_sub_impl() {

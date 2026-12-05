@@ -263,19 +263,22 @@ wait_for_trycloudflare_domain_verified() {
   local retry="${3:-1}"
   local pid="${4:-}" birth="${5:-}"
   if [ -n "${pid}" ] && [ -z "${birth}" ]; then birth="$(managed_proc_birth "${pid}")" || return 1; fi
-  local domain attempt
-
-  for attempt in 0 1 2; do
-    [ "${attempt}" -le "${retry}" ] || break
-    domain="$(wait_for_trycloudflare_domain "${log_file}" "${timeout}" 2 "${pid}" "${birth}" || true)"
+  local domain deadline remaining
+  [[ "${timeout}" =~ ^[1-9][0-9]*$ ]] && [ "${timeout}" -le 300 ] || return 1
+  deadline=$((SECONDS + timeout))
+  while [ "${SECONDS}" -lt "${deadline}" ]; do
+    remaining=$((deadline - SECONDS))
+    domain="$(wait_for_trycloudflare_domain "${log_file}" "${remaining}" 2 "${pid}" "${birth}" || true)"
     [ -z "${pid}" ] || [ "$(managed_proc_birth "${pid}")" = "${birth}" ] || return 1
-    [ -n "${domain}" ] || continue
+    [ -n "${domain}" ] || return 1
     if [ "${MM_ARGO_SKIP_DNS_VERIFY:-0}" = "1" ] || argo_domain_resolvable "${domain}"; then
       [ -z "${pid}" ] || [ "$(managed_proc_birth "${pid}")" = "${birth}" ] || return 1
       printf '%s' "${domain}"
       return 0
     fi
+    [ "${retry}" -gt 0 ] || return 1
     print_warn "临时域名 ${domain} 尚未进入公共 DNS，等待发布后重试..."
+    [ "$((deadline - SECONDS))" -ge 5 ] || break
     sleep 5
   done
 

@@ -418,26 +418,16 @@ kill_pid_file() {
 }
 
 manager_memory_budget() {
-  local kb mb reserve available argo=0 otter=0 sub=0 weights unit
-  kb="$(effective_memory_kb)" || return 1
-  mb=$((kb / 1024)); reserve=$((mb / 4))
-  [ "$reserve" -ge 32 ] || reserve=32
-  available=$(( (mb - reserve) * 9 / 10 ))
-  [ "$available" -gt 0 ] || available=1
-  if [ -r "${NODES_FILE:-}" ]; then
-    argo="$(jq '[.[] | select(.protocol == "vless-argo")] | length' "$NODES_FILE" 2>/dev/null)" || argo=0
-    otter="$(jq '[.[] | select(.protocol == "otter")] | length' "$NODES_FILE" 2>/dev/null)" || otter=0
-  fi
-  [[ "$argo" =~ ^[0-9]+$ ]] || argo=0; [[ "$otter" =~ ^[0-9]+$ ]] || otter=0
+  local sub=0
+  resource_budget || return 1
   if declare -F sub_enabled >/dev/null && sub_enabled; then
     sub=1
-    [ "$(sub_mode 2>/dev/null)" != temp ] || argo=$((argo + 1))
   fi
-  # Include an optional independent MTProxy allowance, even when it is stopped.
-  weights=$((7 + argo + otter * 2 + sub))
-  unit=$((available / weights))
+  # Preserve the manager's diagnostic keys while sharing one fleet-wide pool.
+  # Subscription and an optional MTProxy allowance are reserved by resource_budget.
   printf 'capacity_mb=%s\nreserve_mb=%s\navailable_mb=%s\ncore_mb=%s\nargo_mb=%s\nargo_count=%s\notter_mb=%s\notter_count=%s\nsub_mb=%s\nmtp_mb=%s\n' \
-    "$mb" "$reserve" "$available" "$((unit * 6))" "$unit" "$argo" "$((unit * 2))" "$otter" "$((unit * sub))" "$unit"
+    "$RESOURCE_CAPACITY_MB" "$RESOURCE_RESERVE_MB" "$((RESOURCE_CAPACITY_MB - RESOURCE_RESERVE_MB - RESOURCE_SUB_MB))" \
+    "$RESOURCE_CORE_MB" "$RESOURCE_WORKER_MB" "$RESOURCE_ARGO_COUNT" "$RESOURCE_WORKER_MB" "$RESOURCE_AUX_COUNT" "$((8 * sub))" "$RESOURCE_WORKER_MB"
 }
 
 # All component budgets share the same capacity. Go soft targets do not cap RSS.

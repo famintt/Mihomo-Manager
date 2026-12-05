@@ -24,6 +24,30 @@ ensure_file_mode() {
   chmod "$mode" "$file"
 }
 
+# Keep the live service's read/traverse access throughout a storage refresh.
+# A temporary 0700/0600 phase races with read-only doctor and the running core.
+storage_service_access() {
+  [ "${MM_TEST_MODE:-0}" != 1 ] && declare -F service_data_permissions >/dev/null 2>&1
+}
+
+storage_prepare_dir() {
+  local dir="$1"
+  if storage_service_access && { [ "$dir" = "$BASE_DIR" ] || [ "$dir" = "$CERT_DIR" ]; }; then
+    service_ensure_identity || return 1
+    install -d -o root -g "${MIHOMO_SERVICE_GROUP}" -m 0710 "$dir"
+  else
+    ensure_dir_mode "$dir" 700
+  fi
+}
+
+storage_prepare_config() {
+  if storage_service_access; then
+    ensure_file_mode "${CONFIG_FILE}" 640 "{}"$'\n' && service_config_permissions "${CONFIG_FILE}"
+  else
+    ensure_file_mode "${CONFIG_FILE}" 600 "{}"$'\n'
+  fi
+}
+
 validate_json_object() {
   local file="$1"
   [ -f "$file" ] && [ ! -L "$file" ] &&
@@ -69,11 +93,11 @@ init_storage() {
   local dir
   for dir in "${BASE_DIR}" "${LIB_DIR}" "${CERT_DIR}" "${LOG_DIR}" "${RUNTIME_DIR}"; do
     [ ! -L "$dir" ] || { print_err "拒绝符号链接目录：$dir"; return 1; }
-    ensure_dir_mode "$dir" 700 || return 1
+    storage_prepare_dir "$dir" || return 1
   done
   ensure_file_mode "${NODES_FILE}" 600 "{}"$'\n' || return 1
   ensure_file_mode "${SECRETS_FILE}" 600 "{}"$'\n' || return 1
-  ensure_file_mode "${CONFIG_FILE}" 600 "{}"$'\n' || return 1
+  storage_prepare_config || return 1
   ensure_file_mode "${SETTING_FILE}" 600 "{}"$'\n' || return 1
   if declare -F service_data_permissions >/dev/null 2>&1; then
     service_data_permissions || return 1
@@ -84,13 +108,19 @@ sanitize_permissions() {
   local dir file
   for dir in "${BASE_DIR}" "${LIB_DIR}" "${CERT_DIR}" "${LOG_DIR}" "${RUNTIME_DIR}"; do
     [ ! -L "$dir" ] || { print_err "拒绝符号链接目录：$dir"; return 1; }
-    ensure_dir_mode "$dir" 700 || return 1
+    storage_prepare_dir "$dir" || return 1
   done
-  for file in "${NODES_FILE}" "${SECRETS_FILE}" "${CONFIG_FILE}" "${SETTING_FILE}"; do
+  for file in "${NODES_FILE}" "${SECRETS_FILE}" "${SETTING_FILE}"; do
     [ ! -L "$file" ] || return 1
     [ ! -f "$file" ] || chmod 600 "$file" || return 1
   done
-  find "${CERT_DIR}" -type f -exec chmod 600 {} + || return 1
+  if storage_service_access; then
+    service_config_permissions "${CONFIG_FILE}" || return 1
+  else
+    [ ! -L "${CONFIG_FILE}" ] || return 1
+    [ ! -f "${CONFIG_FILE}" ] || chmod 600 "${CONFIG_FILE}" || return 1
+    find "${CERT_DIR}" -type f -exec chmod 600 {} + || return 1
+  fi
   find "${RUNTIME_DIR}" -type f -exec chmod 600 {} + || return 1
   if declare -F service_data_permissions >/dev/null 2>&1; then
     service_data_permissions || return 1

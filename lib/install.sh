@@ -1119,9 +1119,10 @@ uninstall_no_mounts() {
   return 0
 }
 
-# 单元文件存在时必须是 systemd 真正加载的那一份，且没有 drop-in 覆盖。
+# 单元文件存在时必须是 systemd 真正加载的那一份。平台全局 service.d
+# 配置保持不动；实例专有 drop-in 仍视为漂移，拒绝删除。
 uninstall_unit_drift() {
-  local file="$1" name state frag drops
+  local file="$1" name state frag drops drop
   [ -e "$file" ] || return 0
   systemd_available || return 1
   name="${file##*/}"
@@ -1130,7 +1131,11 @@ uninstall_unit_drift() {
   frag="$(systemctl show -p FragmentPath --value "$name" 2>/dev/null)" || return 1
   [ "$frag" = "$file" ] || return 1
   drops="$(systemctl show -p DropInPaths --value "$name" 2>/dev/null)" || return 1
-  [ -z "$drops" ] || return 1
+  for drop in $drops; do
+    case "$drop" in /run/systemd/system/service.d/*.conf|/etc/systemd/system/service.d/*.conf|/usr/lib/systemd/system/service.d/*.conf) ;; *) return 1 ;; esac
+    [ -f "$drop" ] && [ ! -L "$drop" ] && [ "$(stat -c %u "$drop")" = 0 ] || return 1
+    uninstall_path_guard "$drop" "$drop" root || return 1
+  done
   return 0
 }
 

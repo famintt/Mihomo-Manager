@@ -328,6 +328,33 @@ otter_proc_matches() {
     [ "${proc_argv[2]}" = --config ] && [ "${proc_argv[3]}" = "$config" ]
 }
 
+# Recover legacy processes whose tag disappeared from the current node table.
+# Both the executable and the exact four-argument config path must belong here.
+otter_proc_owned_tag() {
+  local pid="$1" root config tag
+  local -a proc_argv=()
+  managed_proc_exe "$pid" "$(otter_server_bin)" || return 1
+  managed_proc_argv "$pid" || return 1
+  [ "${#proc_argv[@]}" = 4 ] && [ "${proc_argv[1]}" = run ] && [ "${proc_argv[2]}" = --config ] || return 1
+  root="$(otter_root_dir)"; config="${proc_argv[3]}"
+  case "$config" in "$root"/*/server.toml) ;; *) return 1 ;; esac
+  tag="${config#"$root/"}"; tag="${tag%/server.toml}"
+  [[ "$tag" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$ ]] || return 1
+  printf '%s' "$tag"
+}
+
+otter_stop_owned_processes() {
+  local file pid tag birth rc=0
+  for file in /proc/[0-9]*/cmdline; do
+    pid="${file#/proc/}"; pid="${pid%/cmdline}"
+    tag="$(otter_proc_owned_tag "$pid" 2>/dev/null)" || continue
+    birth="$(managed_proc_birth "$pid")" || continue
+    otter_stop_node "$tag" || { rc=1; continue; }
+    if [ "$(managed_proc_birth "$pid")" = "$birth" ] && otter_proc_matches "$pid" "$tag"; then managed_pid_stop "$pid" "$birth" || rc=1; fi
+  done
+  return "$rc"
+}
+
 otter_node_identity() {
   local tag="$1" unit pid birth identity file
   if systemd_available && unit="$(otter_existing_unit "$tag")"; then
@@ -500,6 +527,7 @@ otter_stop_all() {
     [ "$(node_value "$tag" protocol 2>/dev/null || true)" = "otter" ] || continue
     otter_stop_node "$tag" || rc=1
   done <<<"$tags"
+  otter_stop_owned_processes || rc=1
   return "$rc"
 }
 
@@ -621,7 +649,7 @@ otter_platform_reason() {
 }
 
 otter_reclaim_port() {
-  local port="$1" tag="$2" rows line pid birth pids=""
+  local port="$1" tag="${2:-}" rows line pid birth pids="" observed
   command_exists ss || return 1
   rows="$(ss -lntpH "sport = :$port" 2>/dev/null)" || return 1
   [ -n "$rows" ] || return 0
@@ -629,7 +657,12 @@ otter_reclaim_port() {
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     pid="$(printf '%s' "$line" | sed -n 's/.*pid=\([0-9]\{1,\}\).*/\1/p')"
-    [[ "$pid" =~ ^[1-9][0-9]*$ ]] && otter_proc_matches "$pid" "$tag" || return 1
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    if [ -z "$tag" ]; then
+      observed="$(otter_proc_owned_tag "$pid")" || return 1
+      tag="$observed"
+    fi
+    otter_proc_matches "$pid" "$tag" || return 1
     birth="$(managed_proc_birth "$pid")" || return 1
     pids+="$pid $birth"$'\n'
   done <<<"$rows"

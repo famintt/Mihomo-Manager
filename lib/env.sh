@@ -7,6 +7,7 @@ set -eEuo pipefail
 umask 077
 
 PROJECT_NAME="${PROJECT_NAME:-Mihomo Manager}"
+RESOURCE_MANAGER="${RESOURCE_MANAGER:-mihomo}"
 SCRIPT_VERSION="${SCRIPT_VERSION:-0.1.0}"
 BASE_DIR="${BASE_DIR:-/usr/local/etc/mihomo-manager}"
 LIB_DIR="${LIB_DIR:-/usr/local/lib/mihomo-manager}"

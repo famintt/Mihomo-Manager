@@ -194,7 +194,9 @@ curl() {
   ! grep -F "$sub_read_token" "$cfg" >/dev/null || return 94
   ! grep -F "$sub_token" "$cfg" >/dev/null || return 95
   case " $* " in *' --proto =https '*) ;; *) return 96 ;; esac
-  printf ok >"$output"; printf 200; printf '%s\n' "$(( $(<"$CURL_CALLS_FILE") + 1 ))" >"$CURL_CALLS_FILE"
+  jq -n --arg hash "$(tr -d '[:space:]' <"$(sub_file)" | sha256sum | awk '{print $1}')" --argjson manual "${WORKER_FAKE_MANUAL:-false}" --argjson changed "${WORKER_FAKE_CHANGED:-true}" '{ok:true,hash:$hash,changed:$changed,manual:$manual} + (if $changed then {nodes:1} else {} end)' >"$output"
+  [ "${WORKER_FAKE_INVALID:-0}" != 1 ] || printf '{"ok":false}' >"$output"
+  printf 200; printf '%s\n' "$(( $(<"$CURL_CALLS_FILE") + 1 ))" >"$CURL_CALLS_FILE"
 }
 sub_report || fail 'stubbed Worker report'
 assert_eq 1 "$(<"$CURL_CALLS_FILE")" 'valid report invoked local curl stub once'
@@ -207,6 +209,15 @@ sub_read_token='legacy-shared-token-should-never-be-used'; reject sub_report; as
 sub_read_token='READ_TOKEN_0123456789abcdefghijkl'; sub_report_token='READ_TOKEN_0123456789abcdefghijkl'; reject sub_report; assert_eq 1 "$(<"$CURL_CALLS_FILE")" 'equal tokens rejected before curl'
 sub_report_token='REPORT_TOKEN_0123456789abcdefghijk'; sub_domain='http://worker.example.test'; reject sub_report; assert_eq 1 "$(<"$CURL_CALLS_FILE")" 'HTTP origin rejected before curl'
 ok 'invalid Worker settings never contact external services'
+
+sub_domain='https://worker.example.test'
+WORKER_FAKE_INVALID=1; reject sub_report; WORKER_FAKE_INVALID=0
+WORKER_FAKE_MANUAL=true; reject sub_report; WORKER_FAKE_MANUAL=false
+WORKER_FAKE_CHANGED=false; sub_report || fail 'unchanged Worker acknowledgement without nodes rejected'; WORKER_FAKE_CHANGED=true
+[ -s "$(sub_file)" ] && [ -s "$(sub_url_file)" ] || fail 'manual override lost uploaded payload or URL'
+sub_worker_formats "$(sub_worker_url)" | grep -F '?format=links' >/dev/null || fail 'raw Worker format missing'
+sub_worker_formats "$(sub_worker_url)" | grep -F '?format=clash&otter=1&snell=all' >/dev/null || fail 'OTTO Worker format missing'
+ok 'Worker semantic errors and manual override are explicit, raw/OTTO formats remain available'
 
 # Migration failures use independent roots so a valid prior marker cannot mask them.
 new_migration() {

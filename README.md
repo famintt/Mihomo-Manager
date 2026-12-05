@@ -198,6 +198,8 @@ https://sbsub.example.com/sub/<machine>/<READ_TOKEN>
 - 相关命令：`mm sub url`、`mm sub status`、`mm sub stop`；
 - Worker 不可达时不会影响 mihomo 节点安装，只打印订阅上报失败警告。
 
+Worker 默认 Base64 订阅按通用 URI 协议转换，因此不会包含 Snell 的 Surge 行，Otter 也需要对应格式支持。`mm sub status` 会同时列出 `?format=links` 全量原始节点链接，以及 `?format=clash&otter=1&snell=all` 的 OTTO / Clash 链接。原始链接完整保留并不代表所有客户端都能导入全部协议；请确认客户端支持 Snell v5 与 Otter。上报会校验 Worker 的 JSON 成功标志和去空白 payload SHA256 回执；若 Worker 返回 `manual:true`，说明自动内容已保存但手工覆盖优先，命令会明确提示需在 Worker 管理端核对，不会清除手工设置。
+
 兼容旧的临时隧道模式：不设置 `sub_mode=worker` 时，`sub=1` 仍会在 `127.0.0.1:18080` 启动静态订阅服务并通过第二个临时 cloudflared 暴露；该域名重启会变化，仅适合测试。
 
 ### Sub-Store 直报

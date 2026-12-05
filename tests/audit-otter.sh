@@ -80,4 +80,12 @@ printf 'ok 6 - removal without Otter resources never mutates system services\n'
   if otter_remove_all; then printf 'failed enumeration was ignored\n' >&2; exit 1; fi
 )
 printf 'ok 7 - failed cleanup or inventory preserves remaining recovery resources\n'
-printf 'PASS: 7 isolated Otter lifecycle assertions\n'
+systemd_available() { return 1; }
+# Current nodes omit beta; deleted executables/configs still carry exact ownership.
+iter_node_tags() { printf ''; }
+rm -f "$(otter_node_file beta server.toml)" "$(otter_server_bin)"
+[ "$(otter_proc_owned_tag "$foreign")" = beta ]
+otter_stop_all
+! managed_proc_birth "$foreign" >/dev/null 2>&1
+printf 'ok 8 - bulk stop reclaims an orphaned exact instance with deleted binary and config\n'
+printf 'PASS: 8 isolated Otter lifecycle assertions\n'
