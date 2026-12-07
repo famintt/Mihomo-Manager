@@ -463,14 +463,15 @@ argo_proc_matches() {
 }
 
 argo_spawn() {
-  local file="$1" log="$2" mem
+  local file="$1" log="$2" mem gogc
   shift 2
   mem="${GOMEMLIMIT:-}"
   if [ -z "${mem}" ]; then mem="$(go_mem_limit_value argo)" || return 1; fi
+  gogc="$(go_gc_value)" || return 1
   if [ -n "${mem}" ]; then
-    GOMEMLIMIT="${mem}" managed_spawn "${file}" "${log}" "${CLOUDFLARED_BIN}" "$@"
+    GOMEMLIMIT="${mem}" GOGC="${gogc}" managed_spawn "${file}" "${log}" "${CLOUDFLARED_BIN}" "$@"
   else
-    managed_spawn "${file}" "${log}" "${CLOUDFLARED_BIN}" "$@"
+    GOGC="${gogc}" managed_spawn "${file}" "${log}" "${CLOUDFLARED_BIN}" "$@"
   fi
 }
 

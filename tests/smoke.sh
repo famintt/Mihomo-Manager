@@ -596,7 +596,7 @@ rm -f "${tmpcfg}"
 # --- B3：全局 keep-alive（general 块，非 per-listener） ---
 tmpcfg="$(mktemp "${TEST_ROOT}/cfg.XXXXXX")"
 render_config >"${tmpcfg}" 2>/dev/null || true
-assert_eval_true "B3 general 块含 tcp-keep-alive-idle" 'grep -qE "^tcp-keep-alive-idle: 120$" "${CONFIG_FILE}"'
+assert_eval_true "B3 general 块含有效 keep-alive-idle" 'grep -qE "^keep-alive-idle: 120$" "${CONFIG_FILE}"'
 assert_eval_true "B3 general 块含 keep-alive-interval" 'grep -qE "^keep-alive-interval: 30$" "${CONFIG_FILE}"'
 rm -f "${tmpcfg}"
 
@@ -732,14 +732,14 @@ else
 fi
 
 # P5：GOGC 开关 / 内存上限解析 / 网络调优开关 / 智能 buffer 档位
-assert_eval_false "go_gc 默认不启用" 'go_gc_requested'
+assert_eval_false "go_gc 默认保留垃圾回收" 'go_gc_requested'
 assert_eval_true "go_gc=off 启用" '( go_gc=off; go_gc_requested )'
 assert_eval_true "net_tune 默认启用" 'net_tune_requested'
 assert_eval_false "net_tune=0 关闭" '( net_tune=0; net_tune_requested )'
 assert_eval_true "net_tune=1 启用" '( net_tune=1; net_tune_requested )'
-assert_eval_true "TCP buffer 内存档位为 16/32" 'case $(get_tcp_buffer_cap_mb) in 16|32) true;; *) false;; esac'
-assert_eq "128MB 内存档位 16MB" "16" "$(NET_TUNE_MEM_KB=131072 get_tcp_buffer_cap_mb)"
-assert_eq "256MB 内存档位 32MB" "32" "$(NET_TUNE_MEM_KB=262144 get_tcp_buffer_cap_mb)"
+assert_eval_true "TCP buffer 内存档位为 1/4/8/16/32" 'case $(get_tcp_buffer_cap_mb) in 1|4|8|16|32) true;; *) false;; esac'
+assert_eq "128MB 内存档位 8MB" "8" "$(NET_TUNE_MEM_KB=131072 get_tcp_buffer_cap_mb)"
+assert_eq "256MB 内存档位 16MB" "16" "$(NET_TUNE_MEM_KB=262144 get_tcp_buffer_cap_mb)"
 assert_eq "calculate 忽略带宽参数" "32" "$(NET_TUNE_MEM_KB=524288 calculate_net_tune_buffer_mb 100 asia)"
 assert_eval_true "tcp_mem 128MB 安全公式" 'set -- $(NET_TUNE_MEM_KB=131072 manager_tcp_mem_pages); [ "$1" -eq 2048 ] && [ "$2" -eq 4096 ] && [ "$3" -eq 8192 ]'
 assert_eval_true "tcp_mem 1GB 封顶 128MB" 'set -- $(NET_TUNE_MEM_KB=1048576 manager_tcp_mem_pages); [ "$3" -eq 32768 ]'
@@ -827,7 +827,7 @@ assert_eq "config 日志级别默认 warning" "warning" "$(grep -oE '^log-level:
 # mihomo general 块：mode / clash_api 可观测面 / keep-alive
 assert_eval_true "mode 为 direct" 'grep -qE "^mode: direct$" "${CONFIG_FILE}"'
 assert_eval_true "clash_api 可观测面默认开启(127.0.0.1)" 'grep -qE "^external-controller: .127.0.0.1:" "${CONFIG_FILE}"'
-assert_eval_true "general 块含 tcp-keep-alive-idle" 'grep -qE "^tcp-keep-alive-idle: 120$" "${CONFIG_FILE}"'
+assert_eval_true "general 块含有效 keep-alive-idle" 'grep -qE "^keep-alive-idle: 120$" "${CONFIG_FILE}"'
 assert_eval_true "HY2 限速 100/300 写入" 'grep -qE "up: .?100 Mbps" "${CONFIG_FILE}" && grep -qE "down: .?300 Mbps" "${CONFIG_FILE}"'
 assert_eval_true "TUIC 使用 bbr" 'grep -qE "congestion-controller: bbr" "${CONFIG_FILE}"'
 assert_eval_true "socks listener users 为 list" 'grep -qE "type: socks" "${CONFIG_FILE}" && grep -qE "username: .u1." "${CONFIG_FILE}" && grep -qE "password: .p1." "${CONFIG_FILE}"'

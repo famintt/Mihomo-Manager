@@ -23,6 +23,9 @@ check("e && !e.disabled" in HTML and "return e ? String(e.value).trim()" not in 
       "disabled form values are excluded from generated commands")
 check("if (val('ws-mode') === 'cdn') numEnv('wspt', 'wspt', envs);" in HTML,
       "WS listener is emitted only while its mode is enabled")
+check("if (val('otpt')) strEnv('ot_quic_window', 'ot-quic-window', envs);" in HTML and
+      'option value="default"' in HTML and 'option value="high"' in HTML,
+      "Otter QUIC window stays automatic unless an explicit value is chosen")
 for field, port in (("vl_sni", "vlrt"), ("tu_sni", "tupt"),
                     ("any_sni", "anypt"), ("hy_sni", "hypt")):
     check(f"if (val('{port}')) strEnv('{field}'" in HTML,

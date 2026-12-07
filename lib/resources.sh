@@ -43,7 +43,7 @@ resource_memory_snapshot() (
         if [ -r "$dir/$path" ]; then
           found=1; value="$(cat "$dir/$path" 2>/dev/null)" || value=''
           # v1 unlimited values and values above the host capacity cannot constrain it.
-          kb="$(awk -v v="$value" -v h="$effective" 'BEGIN {if(v ~ /^[0-9]+$/ && v>0 && v<h*1024) printf "%.0f",int(v/1024)}')"
+          kb="$(awk -v v="$value" -v h="$effective" 'BEGIN {if(v ~ /^[0-9]+$/ && v<h*1024) printf "%.0f",int(v/1024)}')"
           [ -z "$kb" ] || effective="$kb"
         else unreadable=1; fi
         if [ "$kind" = v2 ] && [ -r "$dir/memory.high" ]; then

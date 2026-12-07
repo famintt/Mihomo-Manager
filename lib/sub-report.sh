@@ -45,15 +45,19 @@ substore_links_file() { sub_links_file; }
 sub_report_lock_file() { printf '%s/.sub-report.lock' "$(sub_report_dir)"; }
 sub_report_lock_dir() { printf '%s.d' "$(sub_report_lock_file)"; }
 sub_report_lock_acquire() {
-  local start now
-  if [ "${SUB_REPORT_LOCK_HELD:-}" = 1 ]; then return 0; fi
-  start="$(date +%s)"
+  local start="${SECONDS}" timeout="${SUB_REPORT_LOCK_TIMEOUT:-60}"
+  [[ "$timeout" =~ ^[0-9]{1,4}$ ]] || return 1
+  if [ "${SUB_REPORT_LOCK_HELD:-}" = 1 ]; then
+    if [ "${SUB_REPORT_LOCK_OWNER:-}" = "${BASHPID}" ]; then return 0; fi
+    # A child shares the parent's flock description: close it, never unlock it.
+    if [[ "${SUB_REPORT_LOCK_FD:-}" =~ ^[0-9]+$ ]]; then exec {SUB_REPORT_LOCK_FD}>&-; fi
+    SUB_REPORT_LOCK_FD='' SUB_REPORT_LOCK_HELD=0 SUB_REPORT_LOCK_OWNER=''
+  fi
   if command_exists flock; then
     exec {SUB_REPORT_LOCK_FD}>"$(sub_report_lock_file)" || return 1
     while ! flock -n "${SUB_REPORT_LOCK_FD}" 2>/dev/null; do
-      now="$(date +%s)"
-      if [ $((now - start)) -ge "${SUB_REPORT_LOCK_TIMEOUT:-60}" ]; then
-        eval "exec ${SUB_REPORT_LOCK_FD}>&-" 2>/dev/null || true
+      if [ $((SECONDS - start)) -ge "$((10#$timeout))" ]; then
+        exec {SUB_REPORT_LOCK_FD}>&-
         SUB_REPORT_LOCK_FD=""
         print_err '等待订阅上报锁超时（另一上报正在进行）。'
         return 1
@@ -61,35 +65,38 @@ sub_report_lock_acquire() {
       sleep 1
     done
   else
-    while ! mkdir "$(sub_report_lock_dir)" 2>/dev/null; do
-      now="$(date +%s)"
-      if [ $((now - start)) -ge "${SUB_REPORT_LOCK_TIMEOUT:-60}" ]; then
+    # Reuse the owner/birth-aware directory lock; long HTTP requests may exceed
+    # four minutes, so age alone must never authorize deleting a live lock.
+    local LOCK_DIR_FALLBACK
+    LOCK_DIR_FALLBACK="$(sub_report_lock_dir)" || return 1
+    while ! try_mkdir_lock; do
+      if [ $((SECONDS - start)) -ge "$((10#$timeout))" ]; then
         print_err '等待订阅上报锁超时（另一上报正在进行）。'
         return 1
-      fi
-      local age
-      age="$(stat -c %Y "$(sub_report_lock_dir)" 2>/dev/null || printf 0)"
-      now="$(date +%s)"
-      if [ "$((now - age))" -gt "$(( ${SUB_REPORT_LOCK_TIMEOUT:-60} * 4 ))" ]; then
-        print_warn '检测到陈旧上报锁目录，强制清除。'
-        rm -rf -- "$(sub_report_lock_dir)"
-        continue
       fi
       sleep 1
     done
   fi
   SUB_REPORT_LOCK_HELD=1
+  SUB_REPORT_LOCK_OWNER="${BASHPID}"
 }
 sub_report_lock_release() {
   [ "${SUB_REPORT_LOCK_HELD:-}" = 1 ] || return 0
-  if command_exists flock && [ -n "${SUB_REPORT_LOCK_FD:-}" ]; then
+  if [ "${SUB_REPORT_LOCK_OWNER:-}" != "${BASHPID}" ]; then
+    if [[ "${SUB_REPORT_LOCK_FD:-}" =~ ^[0-9]+$ ]]; then exec {SUB_REPORT_LOCK_FD}>&-; fi
+    SUB_REPORT_LOCK_FD='' SUB_REPORT_LOCK_HELD=0 SUB_REPORT_LOCK_OWNER=''
+    return 0
+  fi
+  if [ -n "${SUB_REPORT_LOCK_FD:-}" ]; then
     flock -u "${SUB_REPORT_LOCK_FD}" 2>/dev/null || true
-    eval "exec ${SUB_REPORT_LOCK_FD}>&-" 2>/dev/null || true
+    exec {SUB_REPORT_LOCK_FD}>&-
     SUB_REPORT_LOCK_FD=""
   else
+    rm -f -- "$(sub_report_lock_dir)/owner" || return 1
     rmdir "$(sub_report_lock_dir)" 2>/dev/null || true
   fi
   SUB_REPORT_LOCK_HELD=0
+  SUB_REPORT_LOCK_OWNER=''
 }
 substore_last_uploaded_file() {
   local base api name="${1:?subscription/source name required}" key
@@ -251,7 +258,7 @@ sub_http() {
   local -a args=(-sS --connect-timeout "${SUB_CONNECT_TIMEOUT:-20}" --max-time "${SUB_REQUEST_TIMEOUT:-120}" -o "$response" -w '%{http_code}' -H "@$header")
   if [ "$method" = GET ]; then args+=(--retry 2 --retry-delay 2)
   else args+=(-X "$method" --data-binary "@$5"); fi
-  curl "${args[@]}" "$url" 2>/dev/null
+  curl -q --proto '=http,https' "${args[@]}" "$url" 2>/dev/null
 }
 # curl 28 仅回读完整结果以确认提交；不重发 POST/PATCH，其他传输错误仍失败。
 sub_http_write() {
@@ -288,7 +295,7 @@ sub_dedup_retry() {
 }
 # 子 shell 隔离清理 trap；失败不得写成功状态/hash。
 sub_report_substore_upload() (
-  local name="$1" shared="$2" base token file work status method hash url previous attempt verified=0
+  local name="$1" shared="$2" base token file work status method hash url previous attempt official_target verified=0
   if [ "$shared" = 1 ]; then
     print_err '后端未提供经验证的原子条件写入；共享全量覆盖已禁用，请每机器单独 source/订阅并服务端聚合。'
     return 1
@@ -413,6 +420,22 @@ substore_native_target() {
   esac
 }
 
+# Reject non-text/non-local data before merging, including after a concurrent POST.
+sub_native_remote_content() {
+  jq -ers --arg name "$2" '
+    if length != 1 then error("multiple JSON values") else .[0] end
+    | select(type == "object" and .status == "success" and (has("error") | not))
+    | .data | select(type == "object")
+    | select((has("name") | not) or .name == $name)
+    | select((has("id") | not) or .id == $name)
+    | select((has("type") | not) or .type == "local")
+    | select((has("source") | not) or .source == "local")
+    | .content | select(type == "string")
+    | gsub("\r\n"; "\n")
+    | if test("[\u0000\r]") then error("invalid control character") else . end
+  ' "$1" 2>/dev/null
+}
+
 # Cloudflare-native Sub-Store（https://github.com/realchendahuang/sub-store-cloudflare）：
 # 它的 local source API 是 /api/sources/:name，下载链接由 /api/link/source/:name 生成，
 # 不存在官方 Sub-Store 的 /api/sub/:name 与 /download/:name?target=。
@@ -440,7 +463,7 @@ sub_report_substore_native_upload() (
   status="$(sub_http GET "$base/api/sources/$(url_encode "$name")" "$work/header" "$work/response")" || status=000
   method=PATCH
   if [ "$status" = 200 ]; then
-    jq -er 'select(.status == "success") | .data.content | select(type == "string")' "$work/response" >"$work/remote" 2>/dev/null || {
+    sub_native_remote_content "$work/response" "$name" >"$work/remote" || {
       print_err '远端 source schema 非法，放弃写入以保护其他节点。'; return 1;
     }
   elif [ "$status" = 404 ]; then
@@ -464,7 +487,7 @@ sub_report_substore_native_upload() (
     # 并发创建撞键：重新读取基线、合并后改 PATCH，绝不直接覆盖旧内容。
     status="$(sub_http GET "$base/api/sources/$(url_encode "$name")" "$work/header" "$work/response")" || status=000
     [ "$status" = 200 ] || { print_err 'source 已存在但读取失败，放弃写入。'; return 1; }
-    jq -er 'select(.status == "success") | .data.content' "$work/response" >"$work/remote" 2>/dev/null || return 1
+    sub_native_remote_content "$work/response" "$name" >"$work/remote" || return 1
     sub_merge_lines "$work/remote" "$work/local" "$previous" >"$work/merged" || return 1
     jq -n --rawfile content "$work/merged" '{content:$content}' >"$work/payload" || return 1
     status="$(sub_http PATCH "$base/api/sources/$(url_encode "$name")" "$work/header" "$work/response" "$work/payload")" || status=000
@@ -477,7 +500,7 @@ sub_report_substore_native_upload() (
     cat "$work/header" >>"$work/verify-header"
     status="$(sub_http GET "$base/api/sources/$(url_encode "$name")" "$work/verify-header" "$work/response")" || status=000
     if [ "$status" = 200 ] &&
-       jq -er 'select(.status == "success") | .data.content | select(type == "string")' "$work/response" >"$work/actual" 2>/dev/null; then
+       sub_native_remote_content "$work/response" "$name" >"$work/actual"; then
       # API 可能保留/丢失尾换行；按文本内容比较，避免把等价内容误判为失败。
       if [ "$(cat "$work/merged")" = "$(cat "$work/actual")" ]; then
         verified=1; break
@@ -495,6 +518,7 @@ sub_report_substore_native_upload() (
   hash="$(sub_content_hash "$work/local")" || return 1
   [ -n "$hash" ] || return 1
   status="$(sub_http GET "$base/api/link/source/$(url_encode "$name")?target=$(url_encode "$(substore_native_target)")" "$work/header" "$work/response")" || status=000
+  [ "$status" = 200 ] || { print_err "生成 Sub-Store 下载链接失败（HTTP $status）。"; return 1; }
   url="$(jq -er 'select(.status == "success") | .data.url | select(type == "string")' "$work/response" 2>/dev/null)" || {
     print_err "生成 Sub-Store 下载链接失败（HTTP $status）。"; return 1;
   }

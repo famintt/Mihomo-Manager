@@ -10,6 +10,8 @@ systemd_available() { return 1; }
 command_exists() { command -v "$1" >/dev/null 2>&1; }
 print_err() { printf '%s\n' "$*" >&2; }
 print_warn() { printf '%s\n' "$*" >&2; }
+# Lifecycle fixtures intentionally use a pause-only executable rather than a downloaded release.
+otter_binary_ready() { [ -x "$(otter_server_bin)" ]; }
 node_value() { case "$2" in port) printf 24444;; otter_quic) printf 0;; esac; }
 cleanup() {
   local file pid birth

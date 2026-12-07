@@ -8,6 +8,32 @@ go_gc_requested() {
   return 1
 }
 
+manager_tune_memory_kb() {
+  local mem_kb="${NET_TUNE_MEM_KB:-}"
+  if ! [[ "${mem_kb}" =~ ^[0-9]{1,15}$ ]] || [[ "${mem_kb}" =~ ^0+$ ]]; then
+    mem_kb="$(effective_memory_kb 2>/dev/null)" || mem_kb=''
+  fi
+  if [[ "${mem_kb}" =~ ^[0-9]{1,15}$ ]]; then
+    mem_kb="$((10#${mem_kb}))"
+  else
+    mem_kb=0
+  fi
+  [ "${mem_kb}" -gt 0 ] || mem_kb=131072
+  printf '%s' "${mem_kb}"
+}
+
+# Lower GOGC trades CPU for less heap growth; GOMEMLIMIT remains a soft limit.
+go_gc_value() {
+  local mem_kb
+  if go_gc_requested; then printf off; return 0; fi
+  if [ "${GOGC:-}" = off ] || [[ "${GOGC:-}" =~ ^[0-9]+$ ]]; then printf '%s' "${GOGC}"; return 0; fi
+  mem_kb="$(manager_tune_memory_kb)" || return 1
+  if ((mem_kb < 131072)); then printf 20
+  elif ((mem_kb < 262144)); then printf 50
+  elif ((mem_kb < 524288)); then printf 75
+  else printf 100; fi
+}
+
 net_tune_requested() {
   case "$(manager_env_or_setting "net_tune")" in
   0 | off | no) return 1 ;;
@@ -17,14 +43,14 @@ net_tune_requested() {
 
 get_tcp_buffer_cap_mb() {
   local mem_kb
-  if [[ "${NET_TUNE_MEM_KB:-}" =~ ^[0-9]+$ ]] && [ "${NET_TUNE_MEM_KB}" -gt 0 ]; then
-    mem_kb="${NET_TUNE_MEM_KB}"
-  else
-    mem_kb="$(effective_memory_kb)"
-  fi
-  if ! [[ "${mem_kb}" =~ ^[0-9]+$ ]]; then
-    printf '%s' 32
+  mem_kb="$(manager_tune_memory_kb)" || return 1
+  if ((mem_kb < 65536)); then
+    printf '%s' 1
+  elif ((mem_kb < 131072)); then
+    printf '%s' 4
   elif ((mem_kb < 262144)); then
+    printf '%s' 8
+  elif ((mem_kb < 524288)); then
     printf '%s' 16
   else
     printf '%s' 32
@@ -36,28 +62,49 @@ calculate_net_tune_buffer_mb() {
   printf '%s' "$(get_tcp_buffer_cap_mb)"
 }
 
-manager_tcp_mem_pages() {
-  local mem_kb page_size pages max_pages cap_pages floor_pages low pressure
-  if [[ "${NET_TUNE_MEM_KB:-}" =~ ^[0-9]+$ ]] && [ "${NET_TUNE_MEM_KB}" -gt 0 ]; then
-    mem_kb="${NET_TUNE_MEM_KB}"
-  else
-    mem_kb="$(effective_memory_kb)"
-  fi
-  [[ "${mem_kb}" =~ ^[0-9]+$ ]] && [ "${mem_kb}" -gt 0 ] || mem_kb=262144
+manager_socket_mem_pages() {
+  local divisor="$1" cap_mb="$2" mem_kb page_size pages max_pages cap_pages low pressure
+  mem_kb="$(manager_tune_memory_kb)" || return 1
   page_size="$(getconf PAGESIZE 2>/dev/null || printf '4096')"
   [[ "${page_size}" =~ ^[0-9]+$ ]] && [ "${page_size}" -gt 0 ] || page_size=4096
   pages=$((mem_kb * 1024 / page_size))
-  [ "${pages}" -gt 0 ] || pages=262144
-  max_pages=$((pages / 4))
-  cap_pages=$((134217728 / page_size))
-  floor_pages=$((16 * 1024 * 1024 / page_size))
+  max_pages=$((pages / divisor))
+  cap_pages=$((cap_mb * 1024 * 1024 / page_size))
   [ "${max_pages}" -gt "${cap_pages}" ] && max_pages="${cap_pages}"
-  [ "${max_pages}" -lt "${floor_pages}" ] && max_pages="${floor_pages}"
+  # Three pages is the smallest representable strictly increasing triplet.
+  [ "${max_pages}" -ge 3 ] || max_pages=3
   low=$((max_pages / 4))
   pressure=$((max_pages / 2))
   [ "${low}" -lt 1 ] && low=1
   [ "${pressure}" -le "${low}" ] && pressure=$((low + 1))
   printf '%s %s %s' "${low}" "${pressure}" "${max_pages}"
+}
+
+manager_tcp_mem_pages() { manager_socket_mem_pages 4 128; }
+manager_udp_mem_pages() {
+  local thresholds high
+  thresholds="$(manager_socket_mem_pages 8 64)" || return 1
+  high="${thresholds##* }"
+  # UDP accounting uses the first threshold; the other fields retain TCP format.
+  printf '%s %s %s' "${high}" "${high}" "${high}"
+}
+
+manager_socket_default_bytes() {
+  local cap_mb
+  cap_mb="$(get_tcp_buffer_cap_mb)" || return 1
+  case "${cap_mb}" in 1) printf 65536 ;; 4) printf 131072 ;; *) printf 262144 ;; esac
+}
+
+manager_tcp_output_bytes() {
+  local cap_mb
+  cap_mb="$(get_tcp_buffer_cap_mb)" || return 1
+  printf '%s' "$((cap_mb * 1024 * 1024 / 8))"
+}
+
+manager_conntrack_max() {
+  local cap_mb
+  cap_mb="$(get_tcp_buffer_cap_mb)" || return 1
+  case "${cap_mb}" in 1) printf 16384 ;; 4) printf 32768 ;; 8) printf 65536 ;; 16) printf 131072 ;; *) printf 196608 ;; esac
 }
 
 # Only these two manager files are ours. A name alone is not ownership proof;
@@ -111,15 +158,21 @@ remove_net_tune() {
 
 # Candidate targets only: no sysctl read or write occurs in these two helpers.
 net_tune_sysctl_targets() {
-  local buffer_bytes="$1" tcp_mem ct_max
+  local buffer_bytes="$1" tcp_mem udp_mem ct_max default_bytes output_bytes
+  local NET_TUNE_MEM_KB="${NET_TUNE_MEM_KB:-}"
   [[ "${buffer_bytes}" =~ ^[1-9][0-9]{0,7}$ ]] && ((buffer_bytes <= 67108864)) || return 1
+  NET_TUNE_MEM_KB="$(manager_tune_memory_kb)" || return 1
   tcp_mem="$(manager_tcp_mem_pages)" || return 1
-  case "$(get_tcp_buffer_cap_mb)" in 16) ct_max=131072 ;; *) ct_max=196608 ;; esac
+  udp_mem="$(manager_udp_mem_pages)" || return 1
+  ct_max="$(manager_conntrack_max)" || return 1
+  default_bytes="$(manager_socket_default_bytes)" || return 1
+  output_bytes="$(manager_tcp_output_bytes)" || return 1
   printf '%s\t%s\n' \
     net.core.rmem_max "${buffer_bytes}" net.core.wmem_max "${buffer_bytes}" \
-    net.core.rmem_default 262144 net.core.wmem_default 262144 net.ipv4.tcp_congestion_control bbr \
-    net.ipv4.tcp_rmem "4096 262144 ${buffer_bytes}" net.ipv4.tcp_wmem "4096 262144 ${buffer_bytes}" \
-    net.ipv4.tcp_mem "${tcp_mem}" net.ipv4.tcp_limit_output_bytes 4194304 \
+    net.core.rmem_default "${default_bytes}" net.core.wmem_default "${default_bytes}" net.ipv4.tcp_congestion_control bbr \
+    net.ipv4.tcp_rmem "4096 ${default_bytes} ${buffer_bytes}" net.ipv4.tcp_wmem "4096 ${default_bytes} ${buffer_bytes}" \
+    net.ipv4.tcp_mem "${tcp_mem}" net.ipv4.udp_mem "${udp_mem}" \
+    net.ipv4.udp_rmem_min 4096 net.ipv4.tcp_limit_output_bytes "${output_bytes}" \
     net.ipv4.tcp_slow_start_after_idle 0 net.core.netdev_max_backlog 8192 net.core.somaxconn 4096 \
     net.ipv4.tcp_max_syn_backlog 8192 net.ipv4.tcp_fastopen 3 net.ipv4.tcp_mtu_probing 1 \
     net.ipv4.tcp_tw_reuse 1 net.ipv4.ip_local_port_range '10000 65535' net.core.default_qdisc fq \
@@ -270,9 +323,13 @@ net_tune_runtime_restore() {
 }
 
 apply_sysctls() {
-  local buffer_bytes="$1" k v ok=true err="" tcp_mem
+  local buffer_bytes="$1" k v ok=true err="" tcp_mem udp_mem output_bytes
+  local NET_TUNE_MEM_KB="${NET_TUNE_MEM_KB:-}"
   [[ "${buffer_bytes}" =~ ^[1-9][0-9]{0,7}$ ]] && ((buffer_bytes <= 67108864)) || return 1
-  tcp_mem="$(manager_tcp_mem_pages)"
+  NET_TUNE_MEM_KB="$(manager_tune_memory_kb)" || return 1
+  tcp_mem="$(manager_tcp_mem_pages)" || return 1
+  udp_mem="$(manager_udp_mem_pages)" || return 1
+  output_bytes="$(manager_tcp_output_bytes)" || return 1
   local pairs
   pairs="$(net_tune_sysctl_targets "${buffer_bytes}")" || return 1
   while IFS=$'\t' read -r k v; do
@@ -313,46 +370,31 @@ apply_sysctls() {
     ok=false
     err="${err}tcp_congestion_control "
   }
-  [ "$(sysctl -n net.ipv4.tcp_limit_output_bytes 2>/dev/null)" = "4194304" ] || {
+  [ "$(sysctl -n net.ipv4.tcp_limit_output_bytes 2>/dev/null)" = "${output_bytes}" ] || {
     ok=false
     err="${err}tcp_limit_output_bytes "
   }
-  # tcp_mem 在部分容器/精简内核中整键不存在，存在时才要求回读一致。
-  if net_tune_sysctl_exists net.ipv4.tcp_mem; then
-    [ "$(net_tune_normalize_value "$(sysctl -n net.ipv4.tcp_mem 2>/dev/null)")" = "${tcp_mem}" ] || {
-      ok=false
-      err="${err}tcp_mem "
-    }
-  fi
+  # Optional kernel memory controls are checked only when present.
+  for k in net.ipv4.tcp_mem net.ipv4.udp_mem net.ipv4.udp_rmem_min; do
+    net_tune_sysctl_exists "${k}" || continue
+    case "${k}" in net.ipv4.tcp_mem) v="${tcp_mem}" ;; net.ipv4.udp_mem) v="${udp_mem}" ;; *) v=4096 ;; esac
+    [ "$(net_tune_normalize_value "$(sysctl -n "${k}" 2>/dev/null)")" = "${v}" ] || { ok=false; err="${err}${k} "; }
+  done
 
   local persisted=false
-  if [ "${ok}" = true ] && net_tune_write_config 99-mihomo-manager-net-tune.conf <<EOF
-# mihomo-manager net_tune：统一标准（内存档位 + tcp_mem + 连接参数），重启后自动加载
-net.core.rmem_max=${buffer_bytes}
-net.core.wmem_max=${buffer_bytes}
-net.core.rmem_default=262144
-net.core.wmem_default=262144
-net.core.default_qdisc=fq
-net.ipv4.tcp_congestion_control=bbr
-net.ipv4.tcp_rmem=4096 262144 ${buffer_bytes}
-net.ipv4.tcp_wmem=4096 262144 ${buffer_bytes}
-net.ipv4.tcp_mem=${tcp_mem}
-net.ipv4.tcp_limit_output_bytes=4194304
-net.ipv4.tcp_slow_start_after_idle=0
-net.core.netdev_max_backlog=8192
-net.core.somaxconn=4096
-net.ipv4.tcp_max_syn_backlog=8192
-net.ipv4.tcp_fastopen=3
-net.ipv4.tcp_mtu_probing=1
-net.ipv4.tcp_tw_reuse=1
-net.ipv4.ip_local_port_range=10000 65535
-EOF
+  if [ "${ok}" = true ] && {
+    printf '# mihomo-manager net_tune: adaptive TCP/UDP memory and connection parameters\n'
+    while IFS=$'\t' read -r k v; do
+      case "${k}" in net.netfilter.nf_conntrack_max) continue ;; esac
+      printf '%s=%s\n' "${k}" "${v}"
+    done <<<"${pairs}"
+  } | net_tune_write_config 99-mihomo-manager-net-tune.conf
   then
     persisted=true
   fi
 
   if [ "${ok}" = "true" ]; then
-    print_ok "已应用统一网络调优：BBR + fq + TCP 缓冲 $((buffer_bytes / 1024 / 1024))MB（tcp_mem=${tcp_mem}、limit_output=4MB、slow_start_after_idle=0）。"
+    print_ok "已应用网络调优：BBR + fq + TCP/UDP 单套接字上限 $((buffer_bytes / 1024 / 1024))MB（tcp_mem=${tcp_mem}、udp_mem=${udp_mem}、limit_output=$((output_bytes / 1024))KB）。"
     if [ "${persisted}" = true ]; then print_ok "已持久化网络调优。"; else print_warn "持久化目录不可写/不存在或文件归属未确认；仅对当前运行生效。"; fi
   else
     print_warn "net_tune：sysctl 写入/回读校验失败（${err}），可能容器或精简内核限制不可调。"
@@ -367,10 +409,7 @@ apply_sysctls_extra() {
   local ct_max status=0
   # 连接/路径参数已并入 apply_sysctls 的统一 99- 文件；这里只处理 conntrack。
   if net_tune_sysctl_writable net.netfilter.nf_conntrack_max; then
-    case "$(get_tcp_buffer_cap_mb)" in
-    16) ct_max=131072 ;;
-    *) ct_max=196608 ;;
-    esac
+    ct_max="$(manager_conntrack_max)" || return 1
     if net_tune_sysctl_write net.netfilter.nf_conntrack_max "${ct_max}" >/dev/null 2>&1; then
       print_ok "已应用 conntrack 上限：${ct_max}。"
     else
@@ -388,7 +427,9 @@ apply_network_tune() {
   command_exists sysctl || return 0
   [ "${MM_TEST_MODE:-0}" != 1 ] || return 0
   local buffer_mb buffer_bytes cap_mb
-  # 统一标准：只按物理内存选 16/32MB，不测速、不按带宽/地区分档。
+  local NET_TUNE_MEM_KB="${NET_TUNE_MEM_KB:-}"
+  NET_TUNE_MEM_KB="$(manager_tune_memory_kb)" || return 1
+  # Select socket limits using effective memory, including cgroup hard limits.
   cap_mb="$(get_tcp_buffer_cap_mb)" || return 1
   buffer_mb="${cap_mb}"
   set_setting net_tune_buffer_mb "${buffer_mb}" || return 1

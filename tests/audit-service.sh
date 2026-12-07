@@ -33,6 +33,14 @@ status_is() { local expected="$1" rc=0; shift; "$@" || rc=$?; [ "$rc" = "$expect
 skip() { printf "SKIP: %s\n" "$*"; }
 # The fixture never installs a core, identities, units, cron entries or host rules.
 init_storage
+(
+  compute_go_mem_limit_mb() { return 1; }
+  no "unavailable process budget never silently drops the Go memory limit" go_mem_limit_value
+)
+(
+  resource_memory_snapshot() { printf 'host_kb=1048576\neffective_kb=1\npressure_kb=0\nhierarchy=v2\npath=/tiny\nstatus=visible\n'; }
+  no "a zero-limit cgroup refuses an unbudgeted Go launch" go_mem_limit_value
+)
 mkdir -p "$BASE_DIR/data" "$TEST_ROOT/bin" "$TEST_ROOT/units"
 export ARGV_CAPTURE="$TEST_ROOT/argv"
 MIHOMO_BIN="$TEST_ROOT/bin/mihomo"
@@ -93,12 +101,15 @@ ok "core working directory is confined to data" test "$(mihomo_data_dir)" = "$BA
   rc-service() { printf "%s\n" "$*" >>"$TEST_ROOT/rc-service"; }
   go_mem_limit_value() { printf 64MiB; }
   go_gc_requested() { return 1; }
+  NET_TUNE_MEM_KB=131072 GOGC=''
   ok "systemd templates generate without host service mutation" create_systemd_units
   ok "systemd service has dedicated user" grep -Fx "User=$MIHOMO_SERVICE_USER" "$SYSTEMD_SERVICE_FILE"
   ok "systemd service has private working directory" grep -Fx "WorkingDirectory=$BASE_DIR/data" "$SYSTEMD_SERVICE_FILE"
   ok "systemd validation sets explicit data directory" grep -Fx "ExecStartPre=$MIHOMO_BIN -d $BASE_DIR/data -t -f $CONFIG_FILE" "$SYSTEMD_SERVICE_FILE"
   ok "systemd launch sets explicit data directory" grep -Fx "ExecStart=$MIHOMO_BIN -d $BASE_DIR/data -f $CONFIG_FILE" "$SYSTEMD_SERVICE_FILE"
   ok "systemd passes exact safe paths" grep -Fx "Environment=SAFE_PATHS=$BASE_DIR:$CERT_DIR" "$SYSTEMD_SERVICE_FILE"
+  ok "systemd applies adaptive Go GC" grep -Fx 'Environment=GOGC=50' "$SYSTEMD_SERVICE_FILE"
+  ok "systemd retains shared soft memory limit" grep -Fx 'Environment=GOMEMLIMIT=64MiB' "$SYSTEMD_SERVICE_FILE"
   ok "systemd core writable path is data only" grep -Fx "ReadWritePaths=$BASE_DIR/data" "$SYSTEMD_SERVICE_FILE"
   no "management tree is not directly writable by core unit" grep -Fx "ReadWritePaths=$BASE_DIR" "$SYSTEMD_SERVICE_FILE"
   ok "systemd retains netlink for socket inspection" grep -F AF_NETLINK "$SYSTEMD_SERVICE_FILE"
@@ -107,6 +118,57 @@ ok "core working directory is confined to data" test "$(mihomo_data_dir)" = "$BA
   ok "OpenRC launch sets explicit data directory" grep -Fx "command_args=\"-d $BASE_DIR/data -f $CONFIG_FILE\"" "$OPENRC_SERVICE_FILE"
   ok "OpenRC runs dedicated user" grep -Fx "command_user=\"$MIHOMO_SERVICE_USER:$MIHOMO_SERVICE_GROUP\"" "$OPENRC_SERVICE_FILE"
   ok "OpenRC startup enforces whitelist" grep -F "fw protect || return 1" "$OPENRC_SERVICE_FILE"
+  ok "OpenRC applies the same adaptive Go GC" grep -F 'export GOGC=50' "$OPENRC_SERVICE_FILE"
+  go_gc_requested() { return 0; }
+  create_systemd_units
+  create_openrc_units
+  ok "systemd preserves explicit go_gc=off" grep -Fx 'Environment=GOGC=off' "$SYSTEMD_SERVICE_FILE"
+  ok "OpenRC preserves explicit go_gc=off" grep -F 'export GOGC=off' "$OPENRC_SERVICE_FILE"
+)
+(
+  go_mem_limit_value() { printf 32MiB; }
+  managed_spawn() { printf '%s %s' "${GOGC:-}" "${GOMEMLIMIT:-}" >"$TEST_ROOT/argo-go-env"; }
+  NET_TUNE_MEM_KB=65536 GOGC='' GOMEMLIMIT='' argo_spawn ignored ignored tunnel
+  ok "Argo launch applies adaptive GC and its shared memory budget" test "$(<"$TEST_ROOT/argo-go-env")" = '20 32MiB'
+  GOGC=37 GOMEMLIMIT=48MiB argo_spawn ignored ignored tunnel
+  ok "Argo launch preserves explicit Go environment overrides" test "$(<"$TEST_ROOT/argo-go-env")" = '37 48MiB'
+  go_gc=off GOGC=37 GOMEMLIMIT='' argo_spawn ignored ignored tunnel
+  ok "Argo launch preserves explicit go_gc=off" test "$(<"$TEST_ROOT/argo-go-env")" = 'off 32MiB'
+)
+(
+  source "$ROOT_DIR/scripts/watchdog.sh"
+  MM_TEST_MODE=1 MM_DEFER_WATCHDOG_ENABLE=1 NET_TUNE_MEM_KB=131072 GOGC=''
+  export ENV_CAPTURE="$TEST_ROOT/core-go-env"
+  MIHOMO_BIN="$TEST_ROOT/bin/env-core" CONFIG_FILE="$TEST_ROOT/env-config.yaml"
+  : >"$CONFIG_FILE"
+  cat >"$MIHOMO_BIN" <<'STUB'
+#!/usr/bin/env bash
+printf '%s %s' "${GOGC:-}" "${GOMEMLIMIT:-}" >"$ENV_CAPTURE"
+exec sleep 30
+STUB
+  chmod 700 "$MIHOMO_BIN"
+  env_pid=''
+  trap '[ -z "${env_pid:-}" ] || { kill -TERM "$env_pid" 2>/dev/null || true; wait "$env_pid" 2>/dev/null || true; }' EXIT
+  service_data_permissions() { :; }
+  mihomo_validate() { :; }
+  socks5_whitelist_apply() { :; }
+  warn_if_bindv6only() { :; }
+  go_mem_limit_value() { printf 64MiB; }
+  systemd_available() { return 1; }
+  openrc_available() { return 1; }
+  stop_service() { :; }
+  stop_mihomo_pid_file() { :; }
+  write_mihomo_pid_file() { env_pid="$1"; }
+  service_state() { printf running; }
+  for launcher in start_service start_non_systemd_singbox; do
+    : >"$ENV_CAPTURE"
+    ok "$launcher starts the isolated environment fixture" "$launcher"
+    for ((attempt=0; attempt<100; attempt++)); do [ ! -s "$ENV_CAPTURE" ] || break; sleep 0.01; done
+    ok "$launcher applies the same adaptive Go environment" test "$(<"$ENV_CAPTURE")" = '50 64MiB'
+    kill -TERM "$env_pid" 2>/dev/null || true
+    wait "$env_pid" 2>/dev/null || true
+    env_pid=''
+  done
 )
 # Existing identity records must never map the data plane to root or a wrong group.
 (
@@ -524,6 +586,16 @@ ok "降权命令行引号转义保持原参数" shell_quote_roundtrip
     ok "small core log stays intact" grep -Fx small-core-log "$LOG_DIR/mihomo.log"
     ok "small tunnel log stays intact" grep -Fx small-tunnel-log "$LOG_DIR/test.cloudflared.log"
     ok "live cache survives watchdog log rotation" grep -Fx live-core-cache "$BASE_DIR/data/cache.db"
+  )
+  (
+    LOG_ROTATE_SIZE_MB=50 LOG_ROTATE_BACKUPS=1
+    singbox_probe_status() { return 0; }
+    metrics="$RUNTIME_DIR/metrics.jsonl"
+    head -c 5242881 /dev/zero >"$metrics"
+    ok "watchdog metrics rotate at their own five MiB cap" write_metrics_line
+    ok "metrics rotation retains the bounded previous generation" test -s "$metrics.1"
+    ok "metrics rotation truncates the live metrics file" test ! -s "$metrics"
+    ok "metrics rotation preserves the general log size setting" test "$LOG_ROTATE_SIZE_MB" = 50
   )
   wd_call() { printf "%s\n" "$1" >>"$WD_TRACE"; [ "${WD_FAIL:-}" != "$1" ]; }
   require_root() { :; }

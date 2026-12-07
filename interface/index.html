@@ -240,7 +240,18 @@
           <div class="pitem"><label>TUIC v5 <span class="pill">tupt</span></label><input type="text" class="port-input" id="tupt" placeholder="如 10443，或点 🎲 随机" inputmode="numeric"></div>
           <div class="pitem"><label>Hysteria2 <span class="pill">hypt</span></label><input type="text" class="port-input" id="hypt" placeholder="如 11443，或点 🎲 随机" inputmode="numeric"></div>
           <div class="pitem"><label>Snell <span class="pill">snpt</span></label><input type="text" class="port-input" id="snpt" placeholder="如 24443（默认 v5；v6 需 Mihomo ≥1.19.34）" inputmode="numeric"></div>
-          <div class="pitem"><label>Otter <span class="pill">otpt</span></label><input type="text" class="port-input" id="otpt" placeholder="如 24444（侧车进程，需 otter-client 导入）" inputmode="numeric"></div>
+          <div class="pitem"><label>Otter <span class="pill">otpt</span></label><input type="text" class="port-input" id="otpt" placeholder="如 24444" inputmode="numeric"><span class="hint-inline">节点名称沿用全局名称；侧车进程需由 otter-client 导入</span></div>
+        </div>
+        <div class="row">
+          <label>Otter QUIC 窗口 <span class="pill">ot_quic_window</span></label>
+          <div class="ctl">
+            <select id="ot-quic-window" disabled>
+              <option value="" selected>自动（按可用内存选择）</option>
+              <option value="default">默认</option>
+              <option value="high">高吞吐（占用更多内存）</option>
+            </select>
+            <span class="hint-inline">留空时由服务器按内存自动选择</span>
+          </div>
         </div>
         <div class="val-msg err" id="port-validation" style="display:none" role="alert"></div>
       </section>
@@ -873,6 +884,7 @@
     }
     // 直连协议端口：关闭/禁用的表单值不进入生成命令
     ['vlrt', 'tupt', 'anypt', 'hypt', 'snpt', 'otpt'].forEach(function (k) { numEnv(k, k, envs); });
+    if (val('otpt')) strEnv('ot_quic_window', 'ot-quic-window', envs);
     if (val('ws-mode') === 'cdn') numEnv('wspt', 'wspt', envs);
     if (val('socks5-mode') === 'on') {
       numEnv('socks5pt', 'socks5pt', envs);
@@ -967,7 +979,7 @@
       envs.push(['sub_api', qv(val('sub-api') || 'cloudflare')]);
       envs.push(['sub_target', qv(val('sub-target') || 'SingBox')]);
       var storeMachine = val('sub-machine').toLowerCase();
-      if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(storeMachine)) return '';
+      if (storeMachine && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(storeMachine)) return '';
       if (storeMachine) envs.push(['sub_machine', qv(storeMachine)]);
       var shared = false;
       if (shared) {
@@ -1072,7 +1084,7 @@
     }
     syncAll();
     var map = {
-      vlrt: 'vlrt', anypt: 'anypt', tupt: 'tupt', hypt: 'hypt', snpt: 'snpt', otpt: 'otpt',
+      vlrt: 'vlrt', anypt: 'anypt', tupt: 'tupt', hypt: 'hypt', snpt: 'snpt', otpt: 'otpt', ot_quic_window: 'ot-quic-window',
       wspt: 'wspt', cdn_host: 'cdn_host', cdn_port: 'cdn_port', ws_cdn_sni: 'ws_cdn_sni', cert: 'ws_cert_mode',
       argo_pt: 'argo_pt', argo_cdn_host: 'argo_cdn_host', argo_cdn_port: 'argo_cdn_port', agn: 'agn', agk: 'agk',
       mtpt: 'mtpt', socks5pt: 'socks5pt', socks5_username: 'socks5-username', socks5_password: 'socks5-password', socks5_ips: 'socks5-ips',
@@ -1101,10 +1113,11 @@
   }
 
   function syncAll() {
-    syncArgo(); syncCert(); syncWs(); syncMtp(); syncSocks(); syncSocksWl(); syncReality(); syncAdvanced(); syncSub(); syncAction(); syncForm();
+    syncArgo(); syncCert(); syncWs(); syncMtp(); syncSocks(); syncSocksWl(); syncReality(); syncOtter(); syncAdvanced(); syncSub(); syncAction(); syncForm();
   }
 
   function regen() {
+    syncOtter();
     validateForm();
     $id('cmd').value = buildSbm(true);
     var plan = $id('command-plan');
@@ -1138,6 +1151,10 @@
     var on = val('mtp-mode') === 'on';
     var port = $id('mtpt'); if (port) port.disabled = !on;
     var box = $id('mtp-extra'); if (box) box.style.display = on ? '' : 'none';
+  }
+  function syncOtter() {
+    var control = $id('ot-quic-window');
+    if (control) control.disabled = !val('otpt');
   }
   function syncSocks() {
     var on = val('socks5-mode') === 'on';
@@ -1201,7 +1218,7 @@
   }
 
   /* ---------------- 事件绑定 ---------------- */
-  document.addEventListener('input', function () { syncReality(); regen(); });
+  document.addEventListener('input', function () { syncReality(); syncOtter(); regen(); });
   document.addEventListener('change', function () { syncAll(); regen(); });
   document.addEventListener('keydown', function (e) {
     if (e && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {

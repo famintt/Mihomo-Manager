@@ -24,6 +24,34 @@ reject() { if "$@" >"${TEST_ROOT}/rejected.out" 2>"${TEST_ROOT}/rejected.err"; t
 assert_eq() { [ "$1" = "$2" ] || fail "$3: expected <$1>, got <$2>"; }
 print_ok() { :; }
 print_warn() { printf '%s\n' "$*" >>"${WARN_LOG}"; }
+manager_env_or_setting() { printf '%s' "${!1:-}"; }
+for PROFILE in '1:1:20' '65535:1:20' '65536:4:20' '131071:4:20' '131072:8:50' '262143:8:50' '262144:16:75' '524287:16:75' '524288:32:100'; do
+  IFS=: read -r MEM CAP GC <<<"${PROFILE}"
+  assert_eq "${CAP}" "$(NET_TUNE_MEM_KB="${MEM}" get_tcp_buffer_cap_mb)" 'socket cap boundary'
+  assert_eq "${GC}" "$(NET_TUNE_MEM_KB="${MEM}" GOGC='' go_gc_value)" 'GOGC boundary'
+done
+ok 'effective-memory boundaries select conservative socket caps and Go GC values'
+assert_eq off "$(go_gc=off GOGC=100 go_gc_value)" 'explicit go_gc override'
+assert_eq off "$(GOGC=off go_gc_value)" 'explicit GOGC off'
+assert_eq 37 "$(GOGC=37 go_gc_value)" 'explicit numeric GOGC'
+assert_eq 50 "$(NET_TUNE_MEM_KB=131072 GOGC=invalid go_gc_value)" 'invalid GOGC fallback'
+ok 'explicit GC overrides are preserved and invalid environment values fall back safely'
+assert_eq 8 "$(effective_memory_kb() { printf invalid; }; NET_TUNE_MEM_KB=invalid get_tcp_buffer_cap_mb)" 'unknown memory fallback'
+for MEM in 32768 65536 131072 1048576; do
+  for PROTOCOL in tcp udp; do
+    read -r LOW PRESSURE HIGH <<<"$(NET_TUNE_MEM_KB="${MEM}" "manager_${PROTOCOL}_mem_pages")"
+    if [ "${PROTOCOL}" = tcp ]; then
+      [ "${LOW}" -gt 0 ] && [ "${LOW}" -lt "${PRESSURE}" ] && [ "${PRESSURE}" -lt "${HIGH}" ] || fail 'ordered TCP memory thresholds'
+    else
+      [ "${LOW}" -gt 0 ] && [ "${LOW}" = "${HIGH}" ] && [ "${PRESSURE}" = "${HIGH}" ] || fail 'effective UDP budget threshold'
+    fi
+    DIVISOR=4; [ "${PROTOCOL}" = tcp ] || DIVISOR=8
+    [ "$((HIGH * $(getconf PAGESIZE)))" -le "$((MEM * 1024 / DIVISOR))" ] || fail 'aggregate memory exceeded capacity fraction'
+  done
+done
+assert_eq '1 2 3' "$(NET_TUNE_MEM_KB=1 manager_tcp_mem_pages)" 'minimum page triplet'
+assert_eq 1 "$(NET_TUNE_MEM_KB=0008 get_tcp_buffer_cap_mb)" 'decimal memory override with leading zeroes'
+ok 'TCP/UDP aggregate budgets scale below 64 MiB without the former fixed floor'
 # Defense against accidental real /etc cleanup, including the original B1 path.
 rm() {
   local target="${!#}"
@@ -138,7 +166,7 @@ new_snapshot() {
 }
 : >"${CALL_LOG}"
 KEYS="$(net_tune_sysctl_keys)"
-assert_eq 19 "$(printf '%s\n' "${KEYS}" | wc -l)" 'candidate key count'
+assert_eq 21 "$(printf '%s\n' "${KEYS}" | wc -l)" 'candidate key count'
 [ ! -s "${CALL_LOG}" ] || fail 'key enumeration invoked sysctl'
 ok 'candidate key listing is read-only and contains exactly this module key set'
 new_snapshot readonly
@@ -227,8 +255,12 @@ SYSCTL_D_DIR="${TEST_ROOT}/runtime-persist"; mkdir "${SYSCTL_D_DIR}"
 owned "${SYSCTL_D_DIR}/${EXTRA}"
 apply_sysctls "${BUFFER}"
 apply_sysctls_extra
-assert_eq 19 "$(wc -l <"${SNAP}/written.keys")" 'full module successful-write ledger'
+assert_eq 21 "$(wc -l <"${SNAP}/written.keys")" 'full module successful-write ledger'
 [ -f "${SYSCTL_D_DIR}/${MAIN}" ] && [ ! -e "${SYSCTL_D_DIR}/${EXTRA}" ] || fail 'application persistence/legacy cleanup'
+while IFS=$'\t' read -r KEY TARGET; do
+  case "${KEY}" in net.netfilter.nf_conntrack_max) continue ;; esac
+  grep -Fxq "${KEY}=${TARGET}" "${SYSCTL_D_DIR}/${MAIN}" || fail "persistence mismatch: ${KEY}"
+done < <(net_tune_sysctl_targets "${BUFFER}")
 net_tune_runtime_restore "${SNAP}"
 assert_eq old-net.ipv4.tcp_mem "${MOCK_VALUES[net.ipv4.tcp_mem]}" 'tab-normalized tcp_mem restored'
 ok 'real application helpers journal all base/qdisc/conntrack keys with normalized readback'

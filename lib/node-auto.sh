@@ -343,9 +343,10 @@ auto_add_snell() {
 }
 auto_add_otter() {
   local port="$1"
-  local tag name sni quic advertise host token node_json secret_json
+  local tag name sni quic advertise host token profile node_json secret_json
   tag="$(generate_tag "otter")" || return 1
   name="$(node_display_name "Otter")" || return 1
+  profile="$(otter_resolve_quic_profile)" || return 1
   sni="$(env_var "ot_sni")" || return 1
   [ -n "$sni" ] || sni="${OTTER_DEFAULT_SNI}"
   quic="$(env_var "ot_quic")" || return 1
@@ -365,19 +366,21 @@ auto_add_otter() {
     advertise="${host}:${port}"
   fi
   token="$(otter_new_token)" || return 1
-  otter_prepare_node "$tag" "$port" "$sni" "$advertise" "$quic" "$token" || return 1
+  otter_prepare_node "$tag" "$port" "$sni" "$advertise" "$quic" "$token" "$name" "$profile" || return 1
   node_json="$(jq -n \
     --arg protocol "otter" \
     --arg name "$name" \
     --argjson port "$port" \
     --arg tls_server "$sni" \
     --arg otter_advertise "$advertise" \
+    --arg otter_quic_window "$profile" \
     --argjson otter_quic "$quic" '{
       protocol: $protocol,
       name: $name,
       port: $port,
       tls_server: $tls_server,
       otter_advertise: $otter_advertise,
+      otter_quic_window: $otter_quic_window,
       otter_quic: $otter_quic
     }')" || return 1
   secret_json="$(jq -n --arg password "$token" '{ password: $password }')" || return 1

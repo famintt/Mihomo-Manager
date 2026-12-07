@@ -56,14 +56,18 @@ start_non_systemd_singbox() {
   mihomo_validate "${CONFIG_FILE}" || { print_err "配置校验失败，拒绝启动 mihomo。"; return 1; }
   stop_mihomo_pid_file || return 1
   socks5_whitelist_apply || return 1
-  local data safe pid launch_birth
+  local data safe pid launch_birth mem_limit gogc
   data="$(mihomo_data_dir)" || return 1
   safe="$(mihomo_safe_paths)" || return 1
+  mem_limit="$(go_mem_limit_value)" || return 1
+  gogc="$(go_gc_value)" || return 1
+  local -a env_prefix=("GOGC=${gogc}")
+  [ -z "${mem_limit}" ] || env_prefix+=("GOMEMLIMIT=${mem_limit}")
   rotate_log_file "${LOG_DIR}/mihomo.log" || return 1
   (
     if [[ "${LOCK_FD:-}" =~ ^[0-9]+$ ]]; then exec {LOCK_FD}>&-; fi
     trap '' HUP
-    mihomo_exec_as_user "${safe}" "${MIHOMO_BIN}" -d "${data}" -f "${CONFIG_FILE}"
+    mihomo_exec_as_user "${safe}" env "${env_prefix[@]}" "${MIHOMO_BIN}" -d "${data}" -f "${CONFIG_FILE}"
   ) </dev/null >>"${LOG_DIR}/mihomo.log" 2>&1 &
   pid=$!
   launch_birth="$(managed_proc_birth "${pid}" 2>/dev/null)" || { print_err "无法确认 watchdog 候选 mihomo 进程身份。"; return 1; }
@@ -199,7 +203,7 @@ write_metrics_line() {
   printf '{"ts":%s,"probe":%s}\n' "${ts}" "${probe}" >>"${file}" || return 1
   size="$(wc -c <"${file}" 2>/dev/null | tr -d '[:space:]')" || return 1
   if [ "${size:-0}" -gt 5242880 ]; then
-    rotate_log_file "${file}" || return 1
+    LOG_ROTATE_SIZE_MB=5 rotate_log_file "${file}" || return 1
   fi
 }
 

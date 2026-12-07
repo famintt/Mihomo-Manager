@@ -29,4 +29,18 @@ four="$(substore_last_uploaded_file beta)"
 BASE=https://first.invalid; API=official
 [ "$(substore_last_uploaded_file alpha)" = "$one" ]
 printf 'ok 3 - base, API and source name partition snapshots deterministically\n'
-printf 'PASS: 3 subscription ownership assertions\n'
+printf '{"status":"success","data":{"name":"alpha","type":"local","content":""}}\n' >"$TEMP/native"
+sub_native_remote_content "$TEMP/native" alpha >"$TEMP/native-content"
+for content in \
+  '{"status":"success","data":{"name":"other","content":"x"}}' \
+  '{"status":"success","data":{"name":"alpha","type":"remote","content":"x"}}' \
+  '{"status":"success","data":{"name":"alpha","content":42}}' \
+  '{"status":"success","data":{"name":"alpha","content":"x\u0000y"}}' \
+  '{"status":"success","data":{"name":"alpha","content":"x"}} {}'; do
+  printf '%s\n' "$content" >"$TEMP/native"
+  if sub_native_remote_content "$TEMP/native" alpha >/dev/null; then
+    printf 'unsafe native source accepted: %s\n' "$content" >&2; exit 1
+  fi
+done
+printf 'ok 4 - native sources reject foreign ownership, non-local/text content and ambiguous JSON\n'
+printf 'PASS: 4 subscription ownership assertions\n'

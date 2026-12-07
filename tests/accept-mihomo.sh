@@ -118,8 +118,10 @@ add_fixture nhy2 hy2 "${PORTS[5]}" '{"up_mbps":0,"down_mbps":0}'
 add_fixture nargo vless-argo "${PORTS[6]}"
 add_fixture nsocks socks5 "${PORTS[7]}"
 add_fixture nhy2mixed hy2 "${PORTS[8]}" '{"up_mbps":0,"down_mbps":100}'
-render_config
-mihomo_validate "$CONFIG_FILE"
+for memory in 32768 131072 262144 524288; do
+  NET_TUNE_MEM_KB=$memory render_config
+  mihomo_validate "$CONFIG_FILE"
+done
 [ "$(grep -c '^  - type:' "$CONFIG_FILE")" -eq 9 ]
 ! grep -q '^external-controller:' "$CONFIG_FILE"
 ! grep -q '^dns:' "$CONFIG_FILE"
@@ -162,4 +164,4 @@ with socket.create_connection(('127.0.0.1', int(sys.argv[2])), timeout=2):
 PY
 stop_kernel
 release_lock
-printf 'accept-mihomo: PASS — 9 real listeners, specified config, TCP/UDP, dual-stack SOCKS, HY2 zero/mixed and escaped scalars\n'
+printf 'accept-mihomo: PASS — 4 memory profiles, 9 real listeners, server transport options, TCP/UDP, dual-stack SOCKS, HY2 zero/mixed and escaped scalars\n'

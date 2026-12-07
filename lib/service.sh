@@ -441,8 +441,10 @@ compute_go_mem_limit_mb() {
 
 go_mem_limit_value() {
   local mb
-  mb="$(compute_go_mem_limit_mb "${1:-core}" 2>/dev/null || true)"
-  [ -n "${mb}" ] || return 0
+  mb="$(compute_go_mem_limit_mb "${1:-core}")" || {
+    print_err '有效内存不足或共享进程预算无效，拒绝以无限制内存启动 Go 服务。'
+    return 1
+  }
   printf '%sMiB' "${mb}"
 }
 
@@ -463,15 +465,15 @@ systemd_timer_active() {
 }
 
 create_systemd_units() {
-  local mem_line="" mem_limit gogc_line memory_high_line memory_max_line nofile_line
+  local mem_line="" mem_limit gogc_line gogc memory_high_line memory_max_line nofile_line
   local mem_high mem_max safe data
   service_data_permissions || return 1
   safe="$(mihomo_safe_paths)" || return 1
   data="$(mihomo_data_dir)" || return 1
   mem_limit="$(go_mem_limit_value)" || return 1
   [ -z "${mem_limit}" ] || mem_line="Environment=GOMEMLIMIT=${mem_limit}"
-  gogc_line=""
-  if go_gc_requested; then gogc_line="Environment=GOGC=off"; fi
+  gogc="$(go_gc_value)" || return 1
+  gogc_line="Environment=GOGC=${gogc}"
   mem_high="$(manager_env_or_setting "mem_high_mb")" || return 1
   mem_max="$(manager_env_or_setting "mem_max_mb")" || return 1
   memory_high_line=""; memory_max_line=""
@@ -577,13 +579,14 @@ EOF
 }
 
 create_openrc_units() {
-  local mem_line="" gogc_line="" mem_limit safe data
+  local mem_line="" gogc_line="" gogc mem_limit safe data
   service_data_permissions || return 1
   safe="$(mihomo_safe_paths)" || return 1
   data="$(mihomo_data_dir)" || return 1
   mem_limit="$(go_mem_limit_value)" || return 1
   [ -z "${mem_limit}" ] || mem_line="export GOMEMLIMIT=${mem_limit}"
-  if go_gc_requested; then gogc_line="export GOGC=off"; fi
+  gogc="$(go_gc_value)" || return 1
+  gogc_line="export GOGC=${gogc}"
   cat >"${OPENRC_SERVICE_FILE}" <<EOF || return 1
 #!/sbin/openrc-run
 name="${SERVICE_NAME}"
@@ -933,8 +936,9 @@ start_service() {
   socks5_whitelist_apply || { print_err "SOCKS5 白名单安装失败，拒绝启动。"; return 1; }
   mihomo_validate "$CONFIG_FILE" || return 1
   warn_if_bindv6only || return 1
-  local mem_limit data safe pid gid launch_birth
+  local mem_limit gogc data safe pid gid launch_birth
   mem_limit="$(go_mem_limit_value)" || return 1
+  gogc="$(go_gc_value)" || return 1
   data="$(mihomo_data_dir)" || return 1
   safe="$(mihomo_safe_paths)" || return 1
   if systemd_available; then
@@ -949,7 +953,7 @@ start_service() {
     socks5_whitelist_apply || return 1
     local -a env_prefix=()
     [ -z "$mem_limit" ] || env_prefix+=("GOMEMLIMIT=$mem_limit")
-    if go_gc_requested; then env_prefix+=(GOGC=off); fi
+    env_prefix+=("GOGC=${gogc}")
     if [ "${MM_TEST_MODE:-0}" = 1 ]; then
       ( if [[ "${LOCK_FD:-}" =~ ^[0-9]+$ ]]; then exec {LOCK_FD}>&-; fi; trap '' HUP; exec nohup env "${env_prefix[@]}" SAFE_PATHS="$safe" "$MIHOMO_BIN" -d "$data" -f "$CONFIG_FILE" ) >>"$BASE_DIR/logs/mihomo.log" 2>&1 &
     else
@@ -970,7 +974,7 @@ start_service() {
           ( if [[ "${LOCK_FD:-}" =~ ^[0-9]+$ ]]; then exec {LOCK_FD}>&-; fi; trap '' HUP; exec nohup env "${env_prefix[@]}" SAFE_PATHS="$safe" su-exec "$MIHOMO_SERVICE_USER:$MIHOMO_SERVICE_GROUP" "$MIHOMO_BIN" -d "$data" -f "$CONFIG_FILE" ) >>"$BASE_DIR/logs/mihomo.log" 2>&1 &
           ;;
         su)
-          ( if [[ "${LOCK_FD:-}" =~ ^[0-9]+$ ]]; then exec {LOCK_FD}>&-; fi; trap '' HUP; exec nohup env "${env_prefix[@]}" SAFE_PATHS="$safe" su -s /bin/sh -c "$(service_shell_quote env "SAFE_PATHS=$safe" "$MIHOMO_BIN" -d "$data" -f "$CONFIG_FILE")" "$MIHOMO_SERVICE_USER" ) >>"$BASE_DIR/logs/mihomo.log" 2>&1 &
+          ( if [[ "${LOCK_FD:-}" =~ ^[0-9]+$ ]]; then exec {LOCK_FD}>&-; fi; trap '' HUP; exec nohup su -s /bin/sh -c "$(service_shell_quote env "${env_prefix[@]}" "SAFE_PATHS=$safe" "$MIHOMO_BIN" -d "$data" -f "$CONFIG_FILE")" "$MIHOMO_SERVICE_USER" ) >>"$BASE_DIR/logs/mihomo.log" 2>&1 &
           ;;
       esac
     fi

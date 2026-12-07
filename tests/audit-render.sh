@@ -38,6 +38,54 @@ assert_result() {
   if [ "$expected" = "$actual" ]; then pass=$((pass+1)); else printf 'FAIL: %s (status=%s expected=%s)\n' "$label" "$actual" "$expected" >&2; fail=$((fail+1)); fi
 }
 
+# API collision checks must recognize the manager's own process in both service modes.
+api_port="$(
+  PID_FILE="$TEST_ROOT/mihomo.pid"
+  printf '123 456\n' >"$PID_FILE"
+  systemd_available() { return 1; }
+  managed_pid_read() { cat "$1"; }
+  manager_env_or_setting() { printf '19990'; }
+  ss() { case "$*" in *:19990*) printf 'LISTEN 0 128 127.0.0.1:19990 0.0.0.0:* users:((mihomo,pid=123,fd=4))\n' ;; esac; }
+  clash_api_port
+)"
+assert_eq 'structured non-systemd PID file does not move API port' 19990 "$api_port"
+api_port="$(
+  systemd_available() { return 0; }
+  systemctl() { printf '123\n'; }
+  manager_env_or_setting() { printf '19990'; }
+  ss() { case "$*" in *:19990*) printf 'LISTEN 0 128 127.0.0.1:19990 0.0.0.0:* users:((mihomo,pid=123,fd=4))\n' ;; esac; }
+  clash_api_port
+)"
+assert_eq 'systemd MainPID does not move API port' 19990 "$api_port"
+api_fetch="$(
+  PID_FILE="$TEST_ROOT/mihomo.pid"
+  printf '123 456\n' >"$PID_FILE"
+  systemd_available() { return 1; }
+  managed_pid_read() { cat "$1"; }
+  manager_env_or_setting() { printf '19990'; }
+  get_setting() { printf 'fixture-secret'; }
+  command_exists() { [ "$1" = curl ]; }
+  curl() { local url="${!#}"; cat >/dev/null; printf '%s' "$url"; }
+  ss() { case "$*" in *:19990*) printf 'LISTEN 0 128 127.0.0.1:19990 0.0.0.0:* users:((other,pid=999,fd=4))\n' ;; esac; }
+  set_setting() { : >"$TEST_ROOT/api-status-mutated-settings"; }
+  clash_api_fetch /connections
+)"
+assert_eq 'status query uses configured port without persisting collision changes' 'http://127.0.0.1:19990/connections' "$api_fetch"
+assert_eq 'status query leaves settings untouched' absent "$( [ -e "$TEST_ROOT/api-status-mutated-settings" ] && printf present || printf absent )"
+api_port="$(
+  PID_FILE="$TEST_ROOT/mihomo.pid"
+  printf '123 456\n' >"$PID_FILE"
+  systemd_available() { return 1; }
+  managed_pid_read() { cat "$1"; }
+  manager_env_or_setting() { printf '19990'; }
+  metadata_has_port() { return 1; }
+  set_setting() { printf '%s %s\n' "$1" "$2" >>"$TEST_ROOT/api-port-changes"; }
+  ss() { case "$*" in *:19990*) printf 'LISTEN 0 128 127.0.0.1:19990 0.0.0.0:* users:((other,pid=999,fd=4))\n' ;; esac; }
+  clash_api_port
+)"
+assert_eq 'external listener still selects next free API port during render' 19991 "$api_port"
+assert_eq 'selected API port is persisted' 'clash_api_port 19991' "$(<"$TEST_ROOT/api-port-changes")"
+
 # YAML JSON scalar escaping retains controls, Unicode line separators, and parsed value.
 special=$'tab\tline\nreturn\rslash\\backslash'
 special+="'single' and \"double\" quote"
@@ -92,6 +140,26 @@ jq -n --arg cert "$cert" --arg key "$key" '{hy:{protocol:"hy2",name:"Audit HY2",
 jq -n '{hy:{password:"safe"}}' >"$SECRETS_FILE"
 dns_servers=off
 assert_result 'HY2 zero-rate render' 0 render_config
+for line in 'keep-alive-idle: 120' 'tcp-concurrent: true' 'inbound-tfo: true' 'find-process-mode: off'; do
+  assert_result "server transport setting $line" 0 grep -Fxq "$line" "$CONFIG_FILE"
+done
+assert_result 'obsolete keepalive key is absent' 1 grep -q '^tcp-keep-alive-idle:' "$CONFIG_FILE"
+for memory in 32768 131072 262144 524288; do
+  case "$memory" in
+    32768) window=1048576; connection=4194304 ;;
+    131072) window=4194304; connection=16777216 ;;
+    262144) window=8388608; connection=33554432 ;;
+    *) window=16777216; connection=67108864 ;;
+  esac
+  hy2="$(NET_TUNE_MEM_KB=$memory render_inbound_for_tag hy)"
+  assert_result "HY2 stream ceiling at $memory KiB" 0 grep -Fxq "    max-stream-receive-window: $window" <<<"$hy2"
+  assert_result "HY2 connection ceiling at $memory KiB" 0 grep -Fxq "    max-connection-receive-window: $connection" <<<"$hy2"
+done
+for memory in 131072 524288; do
+  dns="$(NET_TUNE_MEM_KB=$memory dns_servers=https://1.1.1.1/dns-query render_dns_object)"
+  [ "$memory" = 131072 ] && cache=1024 || cache=4096
+  assert_result "bounded DNS LRU at $memory KiB" 0 grep -Fxq "  cache-max-size: $cache" <<<"$dns"
+done
 hy2="$(render_inbound_for_tag hy)"
 [[ "$hy2" == *'ignore-client-bandwidth: true'* && "$hy2" != *$'    up:'* && "$hy2" != *$'    down:'* ]] && pass=$((pass+1)) || { printf 'FAIL: both-zero HY2 semantics\n' >&2; fail=$((fail+1)); }
 jq -n --arg cert "$cert" --arg key "$key" '{hy:{protocol:"hy2",name:"Audit HY2",port:24443,tls_server:"example.com",up_mbps:0,down_mbps:100,certificate_path:$cert,key_path:$key}}' >"$NODES_FILE"

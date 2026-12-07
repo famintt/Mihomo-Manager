@@ -67,13 +67,16 @@ get_public_ip() {
   # 持久化缓存：settings.json 的 public_ip/public_ip_ts 在 TTL 内且 ip 版本匹配时直接复用，
   # 避免 mm list/sub/show_status 每次启动都外呼公网探测服务（MM_IP_CACHE_TTL 秒，默认 600）。
   ttl="${MM_IP_CACHE_TTL:-600}"
+  [[ "${ttl}" =~ ^[0-9]{1,5}$ ]] || ttl=600
+  ttl=$((10#$ttl))
   cached="$(get_setting "public_ip")"
   cached_ts="$(get_setting "public_ip_ts")"
   cached_ver="$(get_setting "public_ip_version")"
   now="$(date +%s 2>/dev/null || printf 0)"
   if [ -n "${cached}" ] && is_ip_address "${cached}" && ! is_private_ip "${cached}" &&
     { [ -z "${cached_ver}" ] || [ "${cached_ver}" = "${ipver}" ]; } &&
-    { [ "${now}" -eq 0 ] || { [[ "${cached_ts}" =~ ^[0-9]+$ ]] && [ $((now - cached_ts)) -lt "${ttl}" ]; }; }; then
+    { [ "${now}" -eq 0 ] || { [[ "${cached_ts}" =~ ^[0-9]{1,12}$ ]] &&
+      [ "${now}" -ge "$((10#$cached_ts))" ] && [ $((now - 10#$cached_ts)) -lt "${ttl}" ]; }; }; then
     PUBLIC_IP_CACHE="${cached}"
     printf '%s' "${PUBLIC_IP_CACHE}"
     return 0

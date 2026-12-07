@@ -91,8 +91,8 @@ detect_sni_best() {
   while IFS= read -r host; do
     [ -n "${host}" ] || continue
     (
-      t="$(curl -fsS --http2 --tlsv1.3 -o /dev/null --connect-timeout 3 --max-time 6 \
-        -w '%{time_appconnect}' "https://${host}" 2>/dev/null || true)"
+      t="$(curl -q -fsS --proto '=https' --http2 --tlsv1.3 -o /dev/null --connect-timeout 3 --max-time 6 \
+        -w '%{time_appconnect}' "https://${host}" 2>/dev/null)" || exit 0
       printf '%s\t%s\n' "${host}" "${t}" >"${tmp}/${i}"
     ) &
     pids+=("$!")
@@ -105,7 +105,7 @@ detect_sni_best() {
     [ -f "${f}" ] || continue
     IFS=$'\t' read -r host t <"${f}" || continue
     [[ "${t}" =~ ^[0-9]+([.][0-9]+)?$ ]] || continue
-    if awk -v a="${t}" -v b="${best_t}" 'BEGIN { exit !(a < b) }'; then
+    if awk -v a="${t}" -v b="${best_t}" 'BEGIN { exit !(a > 0 && a < b) }'; then
       best="${host}"
       best_t="${t}"
     fi

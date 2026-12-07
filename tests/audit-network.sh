@@ -74,6 +74,25 @@ ok 'invalid or private pinned address is rejected instead of falling back silent
 TEST_PIN=""
 PUBLIC_IP_CACHE=""
 
+(
+  # Metadata is a deterministic replacement probe; no outbound requests occur.
+  command_exists() { [ "$1" = curl ]; }
+  curl() { printf 1.1.1.1; }
+  set_setting() { :; }
+  date() { printf 1000; }
+  TEST_CACHED_IP=8.8.8.8
+  TEST_CACHED_TS=000999
+  [ "$(MM_IP_CACHE_TTL=00010 get_public_ip)" = 8.8.8.8 ] || fail 'decimal cache timestamp/TTL not reused'
+  TEST_CACHED_TS=1001
+  [ "$(get_public_ip)" = 1.1.1.1 ] || fail 'future timestamp kept a stale cache fresh'
+  TEST_CACHED_TS=999
+  [ "$(MM_IP_CACHE_TTL=bad get_public_ip)" = 8.8.8.8 ] || fail 'invalid TTL did not use safe default'
+  [ "$(MM_IP_CACHE_TTL=0 get_public_ip)" = 1.1.1.1 ] || fail 'zero TTL failed to disable cache'
+  TEST_CACHED_TS='9+991'
+  [ "$(get_public_ip)" = 1.1.1.1 ] || fail 'arithmetic timestamp expression accepted'
+)
+ok 'public-IP cache handles decimal timestamps, clock rollback, invalid TTL and explicit expiry safely'
+
 # Every socket uses an independent OS-assigned port and loopback only.
 cat >"$TEST_ROOT/sockets.py" <<'PY'
 import socket,sys,time

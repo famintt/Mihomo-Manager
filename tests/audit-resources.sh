@@ -25,6 +25,10 @@ printf max >"$RESOURCE_FS_ROOT/sys/fs/cgroup/memory.max"
 resource_memory_snapshot | grep -Fx 'pressure_kb=65536'
 printf 134217728 >"$RESOURCE_FS_ROOT/sys/fs/cgroup/parent/child/memory.max"
 [ "$(effective_memory_kb)" = 131072 ]
+# Zero is a hard limit; the public positive-capacity interface floors it to 1 KiB.
+printf 0 >"$RESOURCE_FS_ROOT/sys/fs/cgroup/parent/child/memory.max"
+[ "$(effective_memory_kb)" = 1 ]
+printf 134217728 >"$RESOURCE_FS_ROOT/sys/fs/cgroup/parent/child/memory.max"
 # A bind-mounted hierarchy with a non-root mount root.
 printf '1 0 0:1 /parent /sys/fs/cgroup rw - cgroup2 cgroup rw\n' >"$RESOURCE_PROC_ROOT/self/mountinfo"
 mkdir -p "$RESOURCE_FS_ROOT/sys/fs/cgroup/child"
@@ -40,7 +44,10 @@ printf 9223372036854771712 >"$RESOURCE_FS_ROOT/sys/fs/cgroup/memory.limit_in_byt
 printf 268435456 >"$RESOURCE_FS_ROOT/sys/fs/cgroup/parent/memory.limit_in_bytes"
 printf 536870912 >"$RESOURCE_FS_ROOT/sys/fs/cgroup/parent/child/memory.limit_in_bytes"
 [ "$(effective_memory_kb)" = 262144 ]
+printf 0 >"$RESOURCE_FS_ROOT/sys/fs/cgroup/parent/child/memory.limit_in_bytes"
+[ "$(effective_memory_kb)" = 1 ]
+printf 536870912 >"$RESOURCE_FS_ROOT/sys/fs/cgroup/parent/child/memory.limit_in_bytes"
 rm "$RESOURCE_PROC_ROOT/self/mountinfo"
 [ "$(effective_memory_kb)" = 262144 ]
 resource_memory_snapshot | grep -Fx 'status=unknown-or-partial'
-printf 'resource audit: v2 parent/child/high, bind root, namespace, v1 unlimited, unknown passed\n'
+printf 'resource audit: v2 parent/child/high/zero, bind root, namespace, v1 unlimited/zero, unknown passed\n'
