@@ -60,13 +60,16 @@ cleanup_processes() {
 if [ "${1:-}" = --worker ]; then
   case_paths "$2"; FAIL_KIND="$3"; PROFILE="$4"; export FAIL_KIND
   chmod 755 "$CASE" "$(dirname "$CASE")"
-  mkdir -p "$CASE/bin" "$CASE/units" "$CASE/services" "$SYSCTL_D_DIR" "$BASE_DIR" "$RUNTIME_DIR" "$LOG_DIR" "$SOURCE_ROOT/lib" "$SOURCE_ROOT/metadata" "$SOURCE_ROOT/scripts"
+  mkdir -p "$CASE/bin" "$CASE/units" "$CASE/services" "$CASE/proc" "$SYSCTL_D_DIR" "$BASE_DIR" "$RUNTIME_DIR" "$LOG_DIR" "$SOURCE_ROOT/lib" "$SOURCE_ROOT/metadata" "$SOURCE_ROOT/scripts"
   # shellcheck source=../lib/env.sh
   source "$ROOT/lib/env.sh"
   # shellcheck source=../lib/io.sh
   source "$ROOT/lib/io.sh"
   # shellcheck source=../lib/storage.sh
   source "$ROOT/lib/storage.sh"
+  MM_TEST_MODE=1; MM_TEST_PROC_ROOT="$CASE/proc"; export MM_TEST_MODE MM_TEST_PROC_ROOT
+  # shellcheck source=../lib/argo.sh
+  source "$ROOT/lib/argo.sh"
   # shellcheck source=../lib/install.sh
   source "$ROOT/lib/install.sh"
   SCRIPT_VERSION=2.0.0; REPO_OWNER=famintt; REPO_NAME=Mihomo-Manager; PROJECT_NAME=fixture
@@ -96,8 +99,6 @@ if [ "${1:-}" = --worker ]; then
     printf '%s\t%s' "$pid" "$birth"
   }
   argo_node_running() { managed_pid_read "$RUNTIME_DIR/$1.pid" >/dev/null; }
-  otter_stop_all() { return 0; }
-  otter_sync_all() { return 0; }
   spawn_owned() {
     local pid birth
     sleep 300 & pid=$!
@@ -176,7 +177,8 @@ if [ "${1:-}" = --worker ]; then
     printf 'net.core.rmem_max\nnet.core.wmem_max\n' >"$NET_TUNE_RUNTIME_SNAPSHOT_DIR/written.keys"
     printf '# Managed by Mihomo-Manager\nnew=1\n' >"$SYSCTL_D_DIR/99-mihomo-manager-net-tune.conf"
     rm -f -- "$SYSCTL_D_DIR/98-mihomo-manager-net-tune-extra.conf"
-    [ "$FAIL_KIND" != tune ]
+    case "$FAIL_KIND" in tune) return 1;; tune-INT) return 130;; tune-TERM) return 143;; esac
+    return 0
   }
   eval "$(declare -f sanitize_permissions | sed '1s/sanitize_permissions/actual_sanitize_permissions/')"
   sanitize_permissions() { actual_sanitize_permissions || return 1; [ "$FAIL_KIND" != after-argo ]; }
@@ -311,6 +313,11 @@ run_case() {
         if grep -Eq '^(stop-argo|restart-argo)' "$EVENTS"; then fail_test "$kind: existing dependent process restarted"; fi
       fi
       [ "$kind" != child-owner ] || grep -Fq child-has-no-authority "$EVENTS" || fail_test 'child exited with transaction authority'
+      if [ "$kind" = tune ]; then
+        [ "$(cat "$CASE/sysctl.values")" = $'net.core.rmem_max\t212992\nnet.core.wmem_max\t212992' ] || fail_test 'soft tune failure did not restore runtime sysctl values'
+        diff -u <(grep 'sysctl.d/9[89]-mihomo-manager-net-tune' "$CASE/before.assets") <(grep 'sysctl.d/9[89]-mihomo-manager-net-tune' "$CASE/after.assets") || fail_test 'soft tune failure did not restore both tuning files'
+        grep -Fq '网络调优未应用' "$EVENTS" || fail_test 'soft tune failure warning missing'
+      fi
       ok "$kind/$profile: verified candidates, atomic publish, retained recovery and prior lifecycle";;
     recover-sysctl | recover-start)
       [ "$status" != 0 ] && [ -s "$CASE/recovery-failed" ] && [ ! -f "$txn/status" ] || fail_test "$kind: incomplete restore reported success"
@@ -319,7 +326,7 @@ run_case() {
       [ "$(cat "$CASE/services/$SERVICE_NAME.active")" = false ] || fail_test "$kind: failed recovery started unsafe main service"
       ok "$kind: old assets recovered, service stopped, private materials retained and retry refused";;
     *)
-      expected=1; case "$kind" in INT) expected=130;; TERM) expected=143;; esac
+      expected=1; case "$kind" in INT | tune-INT) expected=130;; TERM | tune-TERM) expected=143;; esac
       [ "$status" = "$expected" ] || fail_test "$kind: expected status $expected got $status"
       diff -u "$CASE/before.assets" "$CASE/after.assets" || fail_test "$kind: old assets changed"
       diff -u "$CASE/before.runtime" "$CASE/after.runtime" || fail_test "$kind: prior lifecycle/sysctl changed"
@@ -337,7 +344,7 @@ run_case() {
   esac
   cleanup_processes "$CASE"
 }
-for failure in download-mihomo download-cloudflared digest-mihomo digest-cloudflared gzip run-mihomo run-cloudflared version-mihomo version-cloudflared config-existing publish-mihomo publish-cloudflared config-render tune start fatal INT TERM rollback-INT rollback-TERM foreign-tune symlink-tune; do run_case "$failure"; done
+for failure in download-mihomo download-cloudflared digest-mihomo digest-cloudflared gzip run-mihomo run-cloudflared version-mihomo version-cloudflared config-existing publish-mihomo publish-cloudflared config-render tune tune-INT tune-TERM start fatal INT TERM rollback-INT rollback-TERM foreign-tune symlink-tune; do run_case "$failure"; done
 run_case after-argo first
 run_case config-render stopped
 run_case recover-sysctl

@@ -341,52 +341,7 @@ auto_add_snell() {
   auto_save_node "$tag" "$node_json" "$secret_json" || return 1
   print_ok "已写入节点：${name} | 端口: ${port} | Snell v${version}"
 }
-auto_add_otter() {
-  local port="$1"
-  local tag name sni quic advertise host token profile node_json secret_json
-  tag="$(generate_tag "otter")" || return 1
-  name="$(node_display_name "Otter")" || return 1
-  profile="$(otter_resolve_quic_profile)" || return 1
-  sni="$(env_var "ot_sni")" || return 1
-  [ -n "$sni" ] || sni="${OTTER_DEFAULT_SNI}"
-  quic="$(env_var "ot_quic")" || return 1
-  case "${quic,,}" in
-  0 | off | false | no | tcp) quic=0 ;;
-  *) quic=1 ;;
-  esac
-  advertise="$(env_var "ot_advertise")" || return 1
-  if [ -z "$advertise" ]; then
-    host="$(manager_env_or_setting "direct_host" "")" || return 1
-    [ -n "$host" ] || host="$(manager_env_or_setting "server_ip" "")" || return 1
-    [ -n "$host" ] || host="$(get_public_ip 2>/dev/null)" || true
-    if [ -z "$host" ]; then
-      print_err "无法确定 otter 的公网地址，请设置 server_ip 或 ot_advertise。"
-      return 1
-    fi
-    advertise="${host}:${port}"
-  fi
-  token="$(otter_new_token)" || return 1
-  otter_prepare_node "$tag" "$port" "$sni" "$advertise" "$quic" "$token" "$name" "$profile" || return 1
-  node_json="$(jq -n \
-    --arg protocol "otter" \
-    --arg name "$name" \
-    --argjson port "$port" \
-    --arg tls_server "$sni" \
-    --arg otter_advertise "$advertise" \
-    --arg otter_quic_window "$profile" \
-    --argjson otter_quic "$quic" '{
-      protocol: $protocol,
-      name: $name,
-      port: $port,
-      tls_server: $tls_server,
-      otter_advertise: $otter_advertise,
-      otter_quic_window: $otter_quic_window,
-      otter_quic: $otter_quic
-    }')" || return 1
-  secret_json="$(jq -n --arg password "$token" '{ password: $password }')" || return 1
-  auto_save_node "$tag" "$node_json" "$secret_json" || return 1
-  print_ok "已写入节点：${name} | 端口: ${port} | UDP(QUIC): ${quic}"
-}
+
 auto_add_tuic_v5() {
   local port="$1"
   local tag name uuid password tls_server cert_bundle cert_mode cert_file key_file node_json secret_json
@@ -536,7 +491,7 @@ auto_install() {
   fi
 
   if ! auto_has_node_env; then
-    print_err "未检测到任何节点环境变量（vlrt / wspt / tupt / anypt / hypt / snpt / otpt / socks5pt / argo），放弃安装。"
+    print_err "未检测到任何节点环境变量（vlrt / wspt / tupt / anypt / hypt / snpt / socks5pt / argo），放弃安装。"
     print_info "示例：vlrt=2083 hypt=2082 name='HK' mm ${action}"
     return 1
   fi
@@ -598,7 +553,7 @@ auto_install() {
       [ -n "${tag}" ] || continue
       stop_argo_node "${tag}" || { auto_install_abort; return 1; }
     done <<<"$existing_tags"
-    stop_service || { auto_install_abort; return 1; }
+    MM_PRESERVE_LEGACY_OTTER=1 stop_service || { auto_install_abort; return 1; }
     wipe_records || { auto_install_abort; return 1; }
     invalidate_port_caches || { auto_install_abort; return 1; }
     print_info "已清空原有节点（备份：${backup_dir}），按环境变量重建。"
@@ -705,13 +660,6 @@ auto_install() {
     snell)
       if auto_try_port "$port" "Snell"; then
         auto_add_snell "$port" && added=$((added + 1)) || failed=$((failed + 1))
-      else
-        failed=$((failed + 1))
-      fi
-      ;;
-    otter)
-      if auto_try_port "$port" "Otter"; then
-        auto_add_otter "$port" && added=$((added + 1)) || failed=$((failed + 1))
       else
         failed=$((failed + 1))
       fi

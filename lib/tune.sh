@@ -432,8 +432,21 @@ apply_network_tune() {
   # Select socket limits using effective memory, including cgroup hard limits.
   cap_mb="$(get_tcp_buffer_cap_mb)" || return 1
   buffer_mb="${cap_mb}"
-  set_setting net_tune_buffer_mb "${buffer_mb}" || return 1
   buffer_bytes=$((buffer_mb * 1024 * 1024))
-  apply_sysctls "${buffer_bytes}" || return 1
-  apply_sysctls_extra
+  if apply_sysctls "${buffer_bytes}"; then :; else
+    status=$?
+    [ "$status" -ge 128 ] || status=1
+    return "$status"
+  fi
+  if apply_sysctls_extra; then :; else
+    status=$?
+    [ "$status" -ge 128 ] || status=1
+    return "$status"
+  fi
+  # Commit the durable choice only after both sysctl phases succeed.
+  if set_setting net_tune_buffer_mb "${buffer_mb}"; then :; else
+    status=$?
+    [ "$status" -ge 128 ] || status=1
+    return "$status"
+  fi
 }

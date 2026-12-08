@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Offline installer audit. All candidates and service/unit effects are temporary.
-# shellcheck disable=SC1091,SC2015,SC2016,SC2153,SC2317
+# shellcheck disable=SC1091,SC2015,SC2016,SC2153,SC2218,SC2317
 set -eEuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEMP="$(mktemp -d)"
@@ -21,13 +21,22 @@ mkdir -p "${BASE_DIR}" "${LIB_DIR}" "${TEMP}/bin" "${LOCK_ROOT}"
 SYSTEMD_SERVICE_FILE="${TEMP}/units/mm.service"
 SYSTEMD_WATCHDOG_SERVICE_FILE="${TEMP}/units/watchdog.service"
 SYSTEMD_WATCHDOG_TIMER_FILE="${TEMP}/units/watchdog.timer"
-export OPENRC_SERVICE_FILE="${TEMP}/units/openrc-mm"
+export OPENRC_SERVICE_FILE="${TEMP}/units/openrc-mm" OTTER_SYSTEMD_UNIT_DIR="${TEMP}/units"
 N=0
 fail_test() { printf 'FAIL: %s\n' "$*" >&2; if [ -f "$TEMP/uninstall.out" ]; then cat "$TEMP/uninstall.out" >&2; fi; exit 1; }
 ok() { N=$((N + 1)); printf 'ok %s - %s\n' "${N}" "$*"; }
 reject() { local label="$1"; shift; if "$@" >"${TEMP}/rejected.out" 2>"${TEMP}/rejected.err"; then fail_test "unexpected success: ${label}"; fi; ok "${label}"; }
 assert_file() { [ -f "$1" ] || fail_test "missing expected file: $1"; }
 assert_text() { [ "$(<"$1")" = "$2" ] || fail_test "unexpected contents: $1"; }
+setup_live() {
+  rm -rf -- "$BASE_DIR" "$LIB_DIR" "${TEMP}/units" "${LIB_DIR}.mm-stage."* "${LIB_DIR}.mm-old."*; mkdir -p "$BASE_DIR" "$LIB_DIR" "${TEMP}/units"
+  printf '{}\n' >"$NODES_FILE"; printf '{}\n' >"$SECRETS_FILE"
+  printf 'MM_MODULES=(env)\n' >"$LIB_DIR/env.sh"; printf ': old-upstream\n' >"$UPSTREAM_ENV"; printf 'old-lib-version\n' >"$LIB_DIR/VERSION"
+  printf 'old-mm\n' >"$INSTALL_BIN"; printf 'old-mihomo\n' >"$MIHOMO_BIN"; printf 'old-mtp\n' >"$MTP_BIN"; printf 'old-watchdog\n' >"$WATCHDOG_TARGET"
+  printf 'old-service\n' >"$SYSTEMD_SERVICE_FILE"; printf 'old-watchdog-unit\n' >"$SYSTEMD_WATCHDOG_SERVICE_FILE"; printf 'old-timer\n' >"$SYSTEMD_WATCHDOG_TIMER_FILE"; printf 'stable-state\n' >"$CONFIG_FILE"
+  chmod 0644 "$LIB_DIR/env.sh" "$LIB_DIR/VERSION" "$UPSTREAM_ENV"; chmod 0755 "$INSTALL_BIN" "$MIHOMO_BIN" "$MTP_BIN" "$WATCHDOG_TARGET"
+  SCRIPT_VERSION=1.2.7; : >"$EVENTS"; SERVICE_ACTIVE=true; SERVICE_ENABLED=true; WATCHDOG_SERVICE_ACTIVE=true; WATCHDOG_SERVICE_ENABLED=true; WATCHDOG_TIMER_ACTIVE=true; WATCHDOG_TIMER_ENABLED=true; FAIL_START_VERSION=""; FAIL_OLD_START=false; FAIL_STOP_SERVICE=false; FAIL_SYSTEMCTL_MATCH=""; FAIL_SYSTEMCTL_ONCE=false; FAIL_DAEMON_RELOAD_ONCE=false; CRONTAB_CONTENT=$'backup-job\n*/5 * * * * '"$WATCHDOG_TARGET"; rm -rf -- "${LIB_DIR}.mm-stage."* "${LIB_DIR}.mm-old."*
+}
 make_candidate() {
   local root="$1" version="$2" path digest
   rm -rf -- "$root"; mkdir -p "$root/lib" "$root/metadata" "$root/scripts"
@@ -105,6 +114,7 @@ systemctl() {
   case "$op" in
     is-active) case "$unit" in "$SERVICE_NAME") [ "$SERVICE_ACTIVE" = true ];; "$WATCHDOG_SERVICE_NAME") [ "$WATCHDOG_SERVICE_ACTIVE" = true ];; "$WATCHDOG_TIMER_NAME") [ "$WATCHDOG_TIMER_ACTIVE" = true ];; *) return 3;; esac;;
     is-enabled) case "$unit" in "$SERVICE_NAME") [ "$SERVICE_ENABLED" = true ];; "$WATCHDOG_SERVICE_NAME") [ "$WATCHDOG_SERVICE_ENABLED" = true ];; "$WATCHDOG_TIMER_NAME") [ "$WATCHDOG_TIMER_ENABLED" = true ];; *) return 1;; esac;;
+    show) printf 'inactive\n' ;;
     start) case "$unit" in "$SERVICE_NAME") SERVICE_ACTIVE=true;; "$WATCHDOG_SERVICE_NAME") WATCHDOG_SERVICE_ACTIVE=true;; "$WATCHDOG_TIMER_NAME") WATCHDOG_TIMER_ACTIVE=true;; esac;;
     stop) case "$unit" in "$SERVICE_NAME") SERVICE_ACTIVE=false;; "$WATCHDOG_SERVICE_NAME") WATCHDOG_SERVICE_ACTIVE=false;; "$WATCHDOG_TIMER_NAME") WATCHDOG_TIMER_ACTIVE=false;; esac;;
     enable) case "$unit" in "$SERVICE_NAME") SERVICE_ENABLED=true; [ "${2:-}" != --now ] || SERVICE_ACTIVE=true;; "$WATCHDOG_SERVICE_NAME") WATCHDOG_SERVICE_ENABLED=true; [ "${2:-}" != --now ] || WATCHDOG_SERVICE_ACTIVE=true;; "$WATCHDOG_TIMER_NAME") WATCHDOG_TIMER_ENABLED=true; [ "${2:-}" != --now ] || WATCHDOG_TIMER_ACTIVE=true;; esac;;
@@ -139,14 +149,6 @@ create_systemd_units() { mkdir -p "${TEMP}/units"; printf 'service-%s\n' "$SCRIP
 ensure_watchdog_enabled() { WATCHDOG_TIMER_ENABLED=true; WATCHDOG_TIMER_ACTIVE=true; WATCHDOG_SERVICE_ENABLED=true; WATCHDOG_SERVICE_ACTIVE=true; }
 backup_state() { local d="${TEMP}/backup-${BASHPID}"; mkdir -p "$d"; cp "$CONFIG_FILE" "$d/config.yaml"; printf '%s' "$d"; }
 restore_state_backup() { cp "$1/config.yaml" "$CONFIG_FILE"; }
-setup_live() {
-  rm -rf -- "$BASE_DIR" "$LIB_DIR" "${TEMP}/units" "${LIB_DIR}.mm-stage."* "${LIB_DIR}.mm-old."*; mkdir -p "$BASE_DIR" "$LIB_DIR" "${TEMP}/units"
-  printf 'MM_MODULES=(env)\n' >"$LIB_DIR/env.sh"; printf ': old-upstream\n' >"$UPSTREAM_ENV"; printf 'old-lib-version\n' >"$LIB_DIR/VERSION"
-  printf 'old-mm\n' >"$INSTALL_BIN"; printf 'old-mihomo\n' >"$MIHOMO_BIN"; printf 'old-mtp\n' >"$MTP_BIN"; printf 'old-watchdog\n' >"$WATCHDOG_TARGET"
-  printf 'old-service\n' >"$SYSTEMD_SERVICE_FILE"; printf 'old-watchdog-unit\n' >"$SYSTEMD_WATCHDOG_SERVICE_FILE"; printf 'old-timer\n' >"$SYSTEMD_WATCHDOG_TIMER_FILE"; printf 'stable-state\n' >"$CONFIG_FILE"
-  chmod 0644 "$LIB_DIR/env.sh" "$LIB_DIR/VERSION" "$UPSTREAM_ENV"; chmod 0755 "$INSTALL_BIN" "$MIHOMO_BIN" "$MTP_BIN" "$WATCHDOG_TARGET"
-  SCRIPT_VERSION=1.2.7; : >"$EVENTS"; SERVICE_ACTIVE=true; SERVICE_ENABLED=true; WATCHDOG_SERVICE_ACTIVE=true; WATCHDOG_SERVICE_ENABLED=true; WATCHDOG_TIMER_ACTIVE=true; WATCHDOG_TIMER_ENABLED=true; FAIL_START_VERSION=""; FAIL_OLD_START=false; FAIL_STOP_SERVICE=false; FAIL_SYSTEMCTL_MATCH=""; FAIL_SYSTEMCTL_ONCE=false; FAIL_DAEMON_RELOAD_ONCE=false; CRONTAB_CONTENT=$'backup-job\n*/5 * * * * '"$WATCHDOG_TARGET"; rm -rf -- "${LIB_DIR}.mm-stage."* "${LIB_DIR}.mm-old."*
-}
 # Fresh install publication still uses the real transaction/publish/validate helpers.
 setup_live; rm -rf -- "$LIB_DIR" "$BASE_DIR" "${TEMP}/units"; mkdir -p "$BASE_DIR"
 install_project_candidate "$CANDIDATE" v2.0.0 >/dev/null 2>&1 || fail_test 'isolated publication failed'
@@ -187,8 +189,47 @@ setup_live
 reject 'production uninstall preflight rejects temporary roots' uninstall_preflight
 # The remaining cases exercise orchestration only, after a separately verified plan.
 uninstall_preflight() { [ "$BASE_DIR" = "$TEMP/etc" ] && [ "$LIB_DIR" = "$TEMP/lib" ] && [ "$INSTALL_BIN" = "$TEMP/bin/mm" ]; }
-confirm_yes() { return 0; }; remove_net_tune() { return 0; }; iter_node_tags() { printf 'alpha\nbeta\n'; }
-node_value() { printf reality; }
+confirm_yes() { return 0; }; remove_net_tune() { return 0; }; iter_node_tags() { jq -r 'keys[]' "$NODES_FILE" 2>/dev/null; }
+node_value() { jq -r --arg tag "$1" --arg field "$2" '.[$tag][$field] // empty' "$NODES_FILE" 2>/dev/null; }
+make_legacy_otter_fixture() {
+  local tag=retired dir="$BASE_DIR/otter/retired" unit="$OTTER_SYSTEMD_UNIT_DIR/otter-retired.service"
+  mkdir -p "$dir" "$BASE_DIR/otter/bin"
+  printf 'cert_file = "%s/server.crt"\nkey_file = "%s/server.key"\n' "$dir" "$dir" >"$dir/server.toml"
+  : >"$dir/server.crt"; : >"$dir/server.key"; printf '99999999\n' >"$dir/pid"
+  printf 'legacy binary bytes\n' >"$BASE_DIR/otter/bin/otter-server"
+  cat >"$unit" <<UNIT
+[Unit]
+Description=Otter Proxy Server ($tag)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=$dir
+WorkingDirectory=$dir
+Environment=LD_PRELOAD=$BASE_DIR/otter/bin/librescompat.so
+ExecStart=$BASE_DIR/otter/bin/otter-server run --config $dir/server.toml
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  printf '{"%s":{"protocol":"otter","port":13001}}\n' "$tag" >"$NODES_FILE"
+  printf '{"%s":{"secret":"retired-secret"}}\n' "$tag" >"$SECRETS_FILE"
+}
 socks5_whitelist_apply() { return 0; }
 setup_live; : >"$EVENTS"; printf 'cloudflared\n' >"$CLOUDFLARED_BIN"
 uninstall_project >"${TEMP}/uninstall.out" 2>&1 || fail_test 'successful temp uninstall failed'
@@ -229,6 +270,9 @@ ok 'daemon-reload failure restores removed units byte-for-byte, unit states, and
 setup_live; : >"$EVENTS"
 printf 'complete data snapshot\n' >"$BASE_DIR/additional-data"
 mkdir -p "$BASE_DIR/otter/test"; printf 'secret-state\n' >"$BASE_DIR/otter/test/token"
+iter_node_tags() { jq -r 'keys[]' "$NODES_FILE" 2>/dev/null; }
+node_value() { jq -r --arg tag "$1" --arg field "$2" '.[$tag][$field] // empty' "$NODES_FILE" 2>/dev/null; }
+make_legacy_otter_fixture
 rm() {
   if [ "$*" = "-rf -- $BASE_DIR $LIB_DIR" ] && [ ! -f "$TEMP/delete-injected" ]; then
     touch "$TEMP/delete-injected"
@@ -242,6 +286,15 @@ unset -f rm
 assert_file "$TEMP/delete-injected"
 assert_text "$BASE_DIR/additional-data" 'complete data snapshot'
 assert_text "$BASE_DIR/otter/test/token" secret-state
+[ ! -e "$OTTER_SYSTEMD_UNIT_DIR/otter-retired.service" ] || fail_test 'uninstall rollback revived retired Otter unit'
+[ ! -e "$BASE_DIR/otter/retired/pid" ] || fail_test 'uninstall rollback revived retired Otter pid file'
+[ ! -e "$BASE_DIR/otter/bin/otter-server" ] || fail_test 'uninstall rollback revived retired Otter binary'
+jq -e 'has("retired") | not' "$NODES_FILE" >/dev/null || fail_test 'uninstall rollback revived retired Otter node record'
+jq -e 'has("retired") | not' "$SECRETS_FILE" >/dev/null || fail_test 'uninstall rollback revived retired Otter secret record'
+archive="$BASE_DIR/backups/otter-retired/retired"
+[ -f "$archive/COMPLETE" ] && [ -f "$archive/otter-server" ] || fail_test 'private Otter archive missing after uninstall rollback'
+(cd "$archive" && sha256sum -c SHA256SUMS >/dev/null) || fail_test 'private Otter archive checksum failed after uninstall rollback'
+if grep -Fq 'systemctl start otter-retired.service' "$EVENTS"; then fail_test 'uninstall rollback tried to start retired Otter unit'; fi
 assert_text "$INSTALL_BIN" old-mm; assert_text "$MIHOMO_BIN" old-mihomo; assert_text "$CONFIG_FILE" stable-state
 [ "$SERVICE_ACTIVE" = true ] && [ "$SERVICE_ENABLED" = true ] && [ "$WATCHDOG_TIMER_ACTIVE" = true ] || fail_test 'final-delete recovery did not restore lifecycle'
 ok 'partial final deletion restores the entire data tree, core, modules, units, cron and lifecycle'

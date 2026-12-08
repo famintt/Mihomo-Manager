@@ -24,7 +24,7 @@ abort_node_delete() {
 
 # Prompt outside the lock; validate and resolve selected records again after locking.
 delete_nodes_transaction() {
-  local _DELETE_OWNS_LOCK=false delete_all=false backup_dir tag cert_file key_file all_tags
+  local _DELETE_OWNS_LOCK=false delete_all=false backup_dir tag cert_file key_file all_tags protocol remaining_otter_tags otter_tag_file='' otter_tags=''
   local -a tags=("$@")
   [ "${#tags[@]}" -ne 0 ] || delete_all=true
   stack_transaction_available || return 1
@@ -43,6 +43,11 @@ delete_nodes_transaction() {
       abort_node_delete
       return 1
     fi
+    protocol="$(node_value "$tag" protocol)" || { abort_node_delete; return 1; }
+    if [ "$protocol" = otter ]; then
+      otter_legacy_tag_preflight "$tag" || { abort_node_delete; return 1; }
+      otter_tags+="$tag"$'\n'
+    fi
   done
   backup_dir="$(backup_state)" || { abort_node_delete; return 1; }
   _AUTO_ROLLBACK_DIR="$backup_dir"
@@ -50,13 +55,19 @@ delete_nodes_transaction() {
   for tag in "${tags[@]}"; do
     cert_file="$(node_value "$tag" certificate_path)" || { abort_node_delete; return 1; }
     key_file="$(node_value "$tag" key_path)" || { abort_node_delete; return 1; }
-    if ! stop_argo_node "$tag" || ! otter_remove_node "$tag" ||
+    if ! stop_argo_node "$tag" ||
       ! delete_node_records "$tag" ||
       ! remove_node_certificates "$tag" "$cert_file" "$key_file"; then
       abort_node_delete
       return 1
     fi
   done
+  remaining_otter_tags="$(retire_legacy_otter_records)" || { abort_node_delete; return 1; }
+  otter_tags+="$remaining_otter_tags"
+  if [ -n "$otter_tags" ]; then
+    otter_tag_file="$backup_dir/otter-tags.tsv"
+    printf '%s' "$otter_tags" >"$otter_tag_file" || { abort_node_delete; return 1; }
+  fi
   if [ "$delete_all" = true ] && ! cleanup_orphan_certs; then
     abort_node_delete
     return 1
@@ -64,6 +75,9 @@ delete_nodes_transaction() {
   if ! invalidate_port_caches || ! render_config || ! reload_service || ! sanitize_permissions; then
     abort_node_delete
     return 1
+  fi
+  if [ -n "$otter_tag_file" ] && declare -F otter_retire_legacy_artifacts >/dev/null 2>&1; then
+    if otter_retire_legacy_artifacts "$otter_tag_file"; then rm -f -- "$otter_tag_file"; else print_warn "节点删除已提交，旧 Otter 侧车仍待清理；再次执行 mm core 可重试。"; fi
   fi
   _AUTO_ROLLBACK_DIR=""
   _AUTO_ROLLBACK_OWNER=""
@@ -277,7 +291,7 @@ restore_stack() {
       return 1
     fi
   fi
-  if ! stop_all_argo_nodes || ! stop_service || ! restore_state_backup "$target" ||
+  if ! stop_all_argo_nodes || ! MM_PRESERVE_LEGACY_OTTER=1 stop_service || ! restore_state_backup "$target" ||
     ! mihomo_validate "$CONFIG_FILE" || ! start_service ||
     ! restart_all_argo_nodes || ! sanitize_permissions; then
     rollback_pending_transaction || print_err "恢复失败且操作前状态未能完整恢复，请保留隔离快照：$previous"

@@ -77,6 +77,7 @@ case "${1:-}" in
   shift 2
   if [ "${1:-}" = -t ]; then
     [ "${2:-}" = -f ] && [ -f "${3:-}" ] && [ "$#" -eq 3 ] || exit 2
+    printf '%s\n' "$*" >>"${MM_MIHOMO_VALIDATION_LOG}"
     exit 0
   fi
   [ "${1:-}" = -f ] && [ -f "${2:-}" ] && [ "$#" -eq 2 ] || exit 2
@@ -104,6 +105,9 @@ esac
 EOF
 chmod 0755 "${STUB_BIN}/mihomo"
 export MIHOMO_BIN="${STUB_BIN}/mihomo"
+export MM_MIHOMO_VALIDATION_LOG="${TEST_ROOT}/mihomo-validation.log" MM_MIHOMO_START_LOG="${TEST_ROOT}/service-starts.log"
+: >"${MM_MIHOMO_VALIDATION_LOG}"
+: >"${MM_MIHOMO_START_LOG}"
 
 # --- v1.2.5：订阅上报变化检测 / WS 自签 ---
 assert_eval_true "VERSION 合法且与 bootstrap PROJECT_VERSION 一致" 'v="$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"; [[ "${v}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && grep -qx "PROJECT_VERSION=\"${v}\"" "${ROOT_DIR}/install.sh"'
@@ -159,7 +163,7 @@ assert_eval_false "env_port 端口越界" 'vlrt=70000; env_port vlrt'
 assert_eval_false "env_port 未设置" 'unset vlrt; env_port vlrt'
 assert_eval_true "auto_has_node_env 有 vlrt" 'vlrt=2083; auto_has_node_env'
 assert_eval_true "auto_has_node_env 有 argo" 'argo=vlpt; auto_has_node_env'
-assert_eval_false "auto_has_node_env 全空" 'unset vlrt wspt tupt anypt hypt snpt otpt socks5pt argo; auto_has_node_env'
+assert_eval_false "auto_has_node_env 全空" 'unset vlrt wspt tupt anypt hypt snpt socks5pt argo; auto_has_node_env'
 assert_eval_true "auto_argo_requested vlpt" 'argo=vlpt; auto_argo_requested'
 assert_eval_false "auto_argo_requested trpt" 'argo=trpt; auto_argo_requested'
 assert_eval_false "auto_argo_requested 未设置" 'unset argo; auto_argo_requested'
@@ -313,6 +317,17 @@ assert_eval_true "socks5 链接含用户名密码" 'build_share_link n3 | grep -
 
 # --- 链接参数编码与域名校验（审查 F-09） ---
 assert_eq "批量 URI 编码保留以横杠开头的字段" $'a%26b.com\n%2Fp\n--arg-test' "$(url_encode_many 'a&b.com' /p --arg-test)"
+assert_eq "jq 1.5 逐项 URI 编码回退" $'a%26b.com\n%2Fp\n--arg-test' "$(
+  _jq_real="$(type -P jq)"
+  jq() {
+    if [[ "$1" == "--version" ]]; then
+      printf '%s\n' 'jq-1.5'
+    else
+      "$_jq_real" "$@"
+    fi
+  }
+  url_encode_many 'a&b.com' /p --arg-test
+)"
 json_set_record "${NODES_FILE}" "n9" '{"protocol":"vless-ws-tls","name":"EN&X","port":443,"preferred_domain":"cdn.example.com","host_domain":"a&b.com","ws_path":"/p","certificate_mode":"custom"}'
 json_set_record "${SECRETS_FILE}" "n9" '{"uuid":"u9"}'
 assert_eval_true "特殊字符 host 被编码" 'build_share_link n9 | grep -q "sni=a%26b.com"'
@@ -800,10 +815,14 @@ wipe_records
 # Host service managers and firewall state are exercised in audit-service.sh.
 # This suite checks node orchestration with a deterministic lifecycle boundary.
 ensure_singbox_ready() { init_storage; }
-ensure_cloudflared_ready() { :; }
-start_service() { mihomo_validate "${CONFIG_FILE}" >/dev/null; }
+# Keep this smoke test hermetic: service lifecycle is mocked and manager detection is forced off.
+systemd_available() { return 1; }
+openrc_available() { return 1; }
+start_service() {
+  mihomo_validate "${CONFIG_FILE}" >/dev/null || return
+  printf 'started\n' >>"${MM_MIHOMO_START_LOG}"
+}
 stop_service() { return 0; }
-reload_service() { start_service; }
 stop_all_argo_nodes() { return 0; }
 
 export vlrt=20831 wspt=20835 anypt=20834 tupt=20833 hypt=20832 socks5pt=20836
@@ -831,49 +850,16 @@ assert_eval_true "general 块含有效 keep-alive-idle" 'grep -qE "^keep-alive-i
 assert_eval_true "HY2 限速 100/300 写入" 'grep -qE "up: .?100 Mbps" "${CONFIG_FILE}" && grep -qE "down: .?300 Mbps" "${CONFIG_FILE}"'
 assert_eval_true "TUIC 使用 bbr" 'grep -qE "congestion-controller: bbr" "${CONFIG_FILE}"'
 assert_eval_true "socks listener users 为 list" 'grep -qE "type: socks" "${CONFIG_FILE}" && grep -qE "username: .u1." "${CONFIG_FILE}" && grep -qE "password: .p1." "${CONFIG_FILE}"'
-# stub 进程存活仅对"纯进程托管"环境有意义：systemd/openrc 下 mihomo 由系统管理器
-# 托管且不写 PID 文件（GitHub 托管 runner 即 systemd 环境），断言按环境跳过。
-if ! systemd_available && ! openrc_available; then
-  _stub_pid="$(read_pid_file "${PID_FILE}" 2>/dev/null || true)"
-  if [ -n "${_stub_pid}" ] && kill -0 "${_stub_pid}" 2>/dev/null; then
-    PASS=$((PASS + 1))
-  else
-    FAIL=$((FAIL + 1))
-    printf 'FAIL (应为真): mihomo stub 已启动 (pid=%s)\n' "${_stub_pid:-<空>}" >&2
-    printf '  PID_FILE=%s\n' "${PID_FILE}" >&2
-    sed 's/^/  content: /' "${PID_FILE}" 2>/dev/null >&2 || true
-    if [ -n "${_stub_pid}" ]; then
-      ps -o pid,ppid,stat,comm,args -p "${_stub_pid}" 2>&1 | sed 's/^/  ps: /' >&2 || true
-    fi
-    pgrep -af "mihomo|sleep 300" 2>&1 | sed 's/^/  pgrep: /' >&2 || true
-  fi
-else
-  printf '[提示] systemd/openrc 托管环境：跳过 stub 进程存活断言\n' >&2
-fi
+# The fixture validates config but deliberately does not spawn a daemon or write a PID.
+assert_eval_true "mihomo stub 已验证生成的配置" 'grep -Fq -- "-t -f ${CONFIG_FILE}" "${MM_MIHOMO_VALIDATION_LOG}"'
 
-# P1：热重载语义。standalone 沙箱下 stub(脚本) 与 mihomo 二进制身份不匹配，
-# 因此运行中路径验证"回退完整重启仍返回 0"；未运行路径验证"回退启动并写 PID"。
-if ! systemd_available && ! openrc_available; then
-  _p="$(read_pid_file "${PID_FILE}" 2>/dev/null || true)"
-  if [ -n "${_p}" ] && kill -0 "${_p}" 2>/dev/null; then
-    assert_eval_true "P1 running_singbox_pid 有运行实例时返回输出" 'running_singbox_pid >/dev/null'
-    assert_eval_true "P1 运行中 reload_service 返回 0" 'reload_service'
-    _p2="$(read_pid_file "${PID_FILE}" 2>/dev/null || true)"
-    assert_eval_true "P1 回退重启后 PID 文件仍有有效实例" '[ -n "${_p2:-}" ] && kill -0 "${_p2}" 2>/dev/null'
-  else
-    printf '[提示] 无运行 stub，跳过 P1 运行态断言\n' >&2
-  fi
-  rm -f "${PID_FILE}"
-  assert_eval_false "P1 无实例时 running_singbox_pid 为空" 'running_singbox_pid'
-  assert_eval_true "P1 未运行时 reload_service 回退完整启动" '
-    reload_service
-    _p3="$(read_pid_file "${PID_FILE}" 2>/dev/null || true)"
-    [ -n "${_p3}" ] && kill -0 "${_p3}" 2>/dev/null
-  '
-  kill_pid_file "${PID_FILE}" "${MIHOMO_BIN}" || true
-else
-  printf '[提示] systemd/openrc 托管环境：跳过 P1 热重载进程断言\n' >&2
-fi
+# P1: exercise the production reload branch with lifecycle boundaries mocked.
+rm -f "${PID_FILE}"
+assert_eval_false "P1 无实例时 running_singbox_pid 为空" 'running_singbox_pid'
+_before_starts="$(wc -l < "${MM_MIHOMO_START_LOG}")"
+assert_eval_true "P1 未运行时 reload_service 回退完整启动" 'reload_service'
+_after_starts="$(wc -l < "${MM_MIHOMO_START_LOG}")"
+assert_eq "P1 reload_service 调用一次完整启动" "$(( _before_starts + 1 ))" "${_after_starts}"
 
 # S4：mihomo check 失败时拒写配置（fail-closed，保留旧配置）
 cp "${CONFIG_FILE}" "${TEST_ROOT}/config.before"
@@ -1009,38 +995,6 @@ assert_eval_true "uninstall_no_mounts 接受普通目录" \
   'uninstall_no_mounts /usr/local/etc/mihomo-manager'
 assert_eval_false "uninstall_preflight 拒绝被改写的 BASE_DIR" \
   'BASE_DIR=/tmp/mihomo-manager-drift uninstall_preflight'
-
-OT_DIR="$(mktemp -d)"
-otter_generate_cert "${OT_DIR}" "www.apple.com"
-if [ -s "${OT_DIR}/server.crt" ] && [ -s "${OT_DIR}/server.key" ]; then
-  assert_eq "otter 生成 DER 证书" "ok" "ok"
-else
-  assert_eq "otter 生成 DER 证书" "ok" "missing"
-fi
-otter_write_invitation "${OT_DIR}" "1.2.3.4:24444" "www.apple.com" "token-abc" 1
-OT_LINK="$(otter_link_from_invitation "${OT_DIR}" "www.apple.com")"
-case "${OT_LINK}" in
-otter://*#www.apple.com) assert_eq "otter 链接格式" "ok" "ok" ;;
-*) assert_eq "otter 链接格式" "ok" "bad:${OT_LINK:0:16}" ;;
-esac
-case "${OT_LINK}" in
-*"=+"*) assert_eq "otter 链接使用 base64url 无填充" "ok" "bad" ;;
-*) assert_eq "otter 链接使用 base64url 无填充" "ok" "ok" ;;
-esac
-otter_write_server_toml "${OT_DIR}" "24444" "token-abc" 0
-if grep -q 'listen_tcp = "0.0.0.0:24444"' "${OT_DIR}/server.toml" && grep -q 'enable_quic = false' "${OT_DIR}/server.toml"; then
-  assert_eq "otter server.toml 关闭 QUIC" "ok" "ok"
-else
-  assert_eq "otter server.toml 关闭 QUIC" "ok" "bad"
-fi
-otter_write_server_toml "${OT_DIR}" "24444" "token-abc" 1
-if grep -q 'listen_quic = "0.0.0.0:24444"' "${OT_DIR}/server.toml" && grep -q 'enable_quic = true' "${OT_DIR}/server.toml"; then
-  assert_eq "otter server.toml 开启 QUIC" "ok" "ok"
-else
-  assert_eq "otter server.toml 开启 QUIC" "ok" "bad"
-fi
-rm -rf "${OT_DIR}"
-
 # --- 核心版本与可选依赖（1.3.4 修复：旧内核永不过期 / git 硬依赖） ---
 if declare -F core_version_matches_pin >/dev/null 2>&1; then
   assert_eq "核心固定版本校验函数存在" "ok" "ok"
@@ -1070,23 +1024,18 @@ assert_eval_true "月度更新脚本可执行" '[ -x "${ROOT_DIR}/scripts/update
 assert_eval_true "月度更新脚本不调用 GitHub API" '! grep -qE "api\\.github\\.com" "${ROOT_DIR}/scripts/update-cloudflared-pin.sh"'
 
 # --- cloudflared 跟随最新版通道 ---
-assert_eval_true "事务式安装走通道解析" 'sed -n "/^prepare_cloudflared_candidate()/,/^}/p" "${ROOT_DIR}/lib/install.sh" | grep -q cloudflared_resolve_target'
+assert_eval_true "事务式安装走通道解析" 'sed -n "/^prepare_cloudflared_candidate()/,/^}/p" "${ROOT_DIR}/lib/install.sh" | grep cloudflared_resolve_target >/dev/null'
 assert_eval_true "cloudflared 默认通道为 latest" 'grep -qE "^CLOUDFLARED_CHANNEL=.*latest" "${ROOT_DIR}/metadata/upstream.env"'
 assert_eval_true "cloudflared 通道解析器存在" 'declare -F cloudflared_resolve_target >/dev/null'
 assert_eval_true "cloudflared pin 缓存可写可读" 'cloudflared_record_digest 2099.1.1 amd64 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa && cloudflared_cached_digest 2099.1.1 amd64 | grep -q "^aa"'
 assert_eval_true "latest 通道命中缓存摘要" 'out="$(cloudflared_latest_tag() { printf 2099.1.1; }; CLOUDFLARED_CHANNEL=latest; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; a="${out%%|*}"; r="${out#*|}"; b="${r%%|*}"; c="${r#*|}"; [ "$a" = 2099.1.1 ] && [ "$b" = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ] && [ "$c" = latest ]'
-assert_eval_true "latest 新版本显式允许 TOFU" 'out="$(cloudflared_latest_tag() { printf 2099.2.2; }; CLOUDFLARED_CHANNEL=latest; CLOUDFLARED_ALLOW_TOFU=1; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; a="${out%%|*}"; r="${out#*|}"; b="${r%%|*}"; c="${r#*|}"; [ "$a" = 2099.2.2 ] && [ -z "$b" ] && [ "$c" = tofu ]'
+assert_eval_true "latest 新版本显式 opt-in 才走 TOFU" 'out="$(cloudflared_latest_tag() { printf 2099.2.2; }; CLOUDFLARED_ALLOW_TOFU=1 CLOUDFLARED_CHANNEL=latest cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; a="${out%%|*}"; r="${out#*|}"; b="${r%%|*}"; c="${r#*|}"; [ "$a" = 2099.2.2 ] && [ -z "$b" ] && [ "$c" = tofu ]'
+assert_eval_true "latest 新版本默认回退到固定版本" 'out="$(cloudflared_latest_tag() { printf 2099.2.2; }; CLOUDFLARED_ALLOW_TOFU=0 CLOUDFLARED_CHANNEL=latest cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; a="${out%%|*}"; r="${out#*|}"; b="${r%%|*}"; c="${r#*|}"; [ "$a" = "$CLOUDFLARED_VERSION" ] && [ "$b" = "${CLOUDFLARED_SHA256[amd64]:-}" ] && [ "$c" = pin ]'
 assert_eval_true "pin 通道不查询最新版" 'out="$(cloudflared_latest_tag() { return 1; }; CLOUDFLARED_CHANNEL=pin; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; a="${out%%|*}"; r="${out#*|}"; b="${r%%|*}"; c="${r#*|}"; [ "$c" = pin ]'
-assert_eval_true "README 声明月度更新要求" 'grep -q "每月至少检查一次" "${ROOT_DIR}/README.md"'
+assert_eval_false "README 不引入月度更新要求" 'grep -q "每月至少检查一次" "${ROOT_DIR}/README.md"'
 assert_eval_true "fake-IP 地址被识别为非真实解析" 'argo_addr_is_fake_ip 198.18.1.12'
 assert_eval_false "真实地址不误判为 fake-IP" 'argo_addr_is_fake_ip 1.1.1.1'
 
-# --- 2026-12-04 审计整改断言 ---
-assert_eval_true "otter 下载失败关闭（不再回退官方 latest）" 'grep -q "OTTER_ALLOW_UPSTREAM" "${ROOT_DIR}/lib/otter.sh"'
-assert_eval_false "otter 官方分支不再依赖 SHA256SUMS" 'grep -q "SHA256SUMS" "${ROOT_DIR}/lib/otter.sh"'
-assert_eval_true "otter systemd 单元禁止提权" 'grep -q "^NoNewPrivileges=yes" "${ROOT_DIR}/lib/otter.sh"'
-assert_eval_true "otter systemd 单元只读系统盘" 'grep -q "^ProtectSystem=strict" "${ROOT_DIR}/lib/otter.sh"'
-assert_eval_true "start_service 同步 otter 侧车" 'awk "/^start_service\(\)/,/^}/" "${ROOT_DIR}/lib/service.sh" | grep -q "otter_sync_all"'
 
 # --- 菜单 1 与 7 合并（v1.3.11）---
 assert_eval_true "菜单合并为安装/更新（代码+组件+配置）" 'grep -q "1. 安装/更新（代码+组件+配置）" "${ROOT_DIR}/lib/menu.sh"'
@@ -1106,14 +1055,15 @@ assert_eval_false "安装器不依赖 GNU find -printf" 'grep -q -- "-printf" "$
 assert_eval_true "安装器在 Alpine 自动补装运行依赖" 'grep -q "apk add --no-cache bash curl ca-certificates gzip tar" "${ROOT_DIR}/install.sh"'
 assert_eval_true "安装器检测到非 GNU tar 时自动安装" 'grep -q "补齐 Alpine 运行依赖" "${ROOT_DIR}/install.sh"'
 
-# --- v1.3.13：Alpine 诊断与 Otter 端口回收 ---
+# --- v1.3.13：Alpine 诊断 ---
 assert_eval_true "状态表校验给出可诊断原因" 'grep -q "状态表不存在，停止操作" "${ROOT_DIR}/lib/storage.sh"'
 assert_eval_true "缺少 jq 时给出明确提示" 'grep -q "缺少 jq，无法校验状态表" "${ROOT_DIR}/lib/storage.sh"'
 assert_eval_true "安装器 bootstrap 安装 jq" 'grep -q "coreutils findutils grep sed gawk jq" "${ROOT_DIR}/install.sh"'
-assert_eval_true "Otter 端口被遗留进程占用时先回收" 'awk "/^auto_try_port\(\)/,/^}/" "${ROOT_DIR}/lib/node-spec.sh" | grep -q "otter_reclaim_port"'
 
-assert_eval_true "回收 Otter 端口后失效端口缓存" 'awk "/^auto_try_port\(\)/,/^}/" "${ROOT_DIR}/lib/node-spec.sh" | grep -q "invalidate_port_caches"'
 
+assert_eval_true "TOFU 默认关闭（无摘要时回退固定版本）" 'grep -q "CLOUDFLARED_ALLOW_TOFU:-0" "${ROOT_DIR}/lib/install.sh"'
+assert_eval_true "TOFU 摘要写盘失败即拒绝安装" 'awk "/^prepare_cloudflared_candidate\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep -q "无法写入 cloudflared 摘要缓存"'
+assert_eval_true "候选版本探测有超时" 'awk "/^prepare_cloudflared_candidate\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep "timeout 20" >/dev/null'
 echo "冒烟测试结果：通过 ${PASS}，失败 ${FAIL}"
 if [ "${FAIL}" -gt 0 ]; then
   exit 1

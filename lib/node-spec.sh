@@ -37,7 +37,7 @@ env_port() {
 
 auto_has_node_env() {
   local v
-  for v in vlrt wspt tupt anypt hypt snpt otpt socks5pt argo; do
+  for v in vlrt wspt tupt anypt hypt snpt socks5pt argo; do
     if [ -n "$(env_var "$v")" ]; then
       return 0
     fi
@@ -46,7 +46,7 @@ auto_has_node_env() {
 }
 auto_collect_specs() {
   local entry var proto raw port
-  for entry in vlrt:vless-reality wspt:vless-ws-tls tupt:tuic-v5 anypt:anytls hypt:hy2 snpt:snell otpt:otter socks5pt:socks5; do
+  for entry in vlrt:vless-reality wspt:vless-ws-tls tupt:tuic-v5 anypt:anytls hypt:hy2 snpt:snell socks5pt:socks5; do
     var="${entry%%:*}"
     proto="${entry##*:}"
     raw="$(env_var "$var")"
@@ -98,13 +98,6 @@ auto_try_port() {
   local port="$1"
   local label="$2"
   if ! port_available "$port"; then
-    # Otter 上次事务失败可能遗留 otter-server 进程占着端口，先回收再判定。
-    if [ "$label" = "Otter" ] && declare -F otter_reclaim_port >/dev/null 2>&1 &&
-      otter_reclaim_port "$port"; then
-      # 端口快照是在回收前抓的，必须失效后再判定，否则仍按旧快照拒绝。
-      declare -F invalidate_port_caches >/dev/null 2>&1 && invalidate_port_caches
-      port_available "$port" && return 0
-    fi
     print_warn "端口 ${port} 已被占用，跳过 ${label} 节点。"
     return 1
   fi

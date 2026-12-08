@@ -789,7 +789,7 @@ stop_service() {
   if systemd_available; then systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || rc=1
   elif openrc_available; then rc-service "$SERVICE_NAME" stop >/dev/null 2>&1 || rc=1; fi
   stop_mihomo_pid_file || rc=1
-  if [ "${MM_TEST_MODE:-0}" != 1 ]; then otter_stop_all || rc=1; fi
+  if [ "$rc" = 0 ] && declare -F otter_stop_legacy_services >/dev/null 2>&1; then otter_stop_legacy_services || rc=1; fi
   if [ "$rc" = 0 ]; then socks5_whitelist_cleanup || rc=1; fi
   return "$rc"
 }
@@ -831,9 +831,9 @@ running_singbox_pid() {
 #   就绪自检（P3）在非测试环境于重启后执行，端口未监听时给出明确报错。
 reload_service() {
   mihomo_validate "$CONFIG_FILE" || { print_err "配置校验失败，拒绝重载。"; return 1; }
-  stop_service || { print_err "停止旧服务失败，拒绝启动新配置。"; return 1; }
+  MM_PRESERVE_LEGACY_OTTER=1 stop_service || { print_err "停止旧服务失败，拒绝启动新配置。"; return 1; }
   start_service || { print_err "新服务启动失败。"; return 1; }
-  if [ "${MM_TEST_MODE:-0}" != 1 ]; then verify_data_plane_ready || { stop_service || true; return 1; }; fi
+  if [ "${MM_TEST_MODE:-0}" != 1 ]; then verify_data_plane_ready || { MM_PRESERVE_LEGACY_OTTER=1 stop_service || true; return 1; }; fi
   return 0
 }
 
@@ -904,10 +904,11 @@ verify_data_plane_ready() {
   rows="$(node_meta_bulk)" || { print_err "无法读取节点元数据进行就绪检查。"; return 1; }
   while IFS=$'\t' read -r tag protocol port _argo; do
     [ -n "$tag" ] || continue
+    [ "$protocol" = otter ] && continue
     [[ "$port" =~ ^[1-9][0-9]*$ ]] && [ "$port" -le 65535 ] || { print_err "节点 $tag 端口无效。"; return 1; }
-    case "$protocol" in snell|otter|vless-reality|vless-xudp|vless-ws-tls|anytls|vless-argo|socks5|hy2|tuic-v5) ;; *) print_err "未知协议无法验收：$tag"; return 1 ;; esac
+    case "$protocol" in snell|vless-reality|vless-xudp|vless-ws-tls|anytls|vless-argo|socks5|hy2|tuic-v5) ;; *) print_err "未知协议无法验收：$tag"; return 1 ;; esac
     if tcp_probeable_protocol "$protocol"; then tcp_ports="$tcp_ports $port"; tcp_count=$((tcp_count + 1)); fi
-    if udp_probeable_protocol "$protocol" || { [ "$protocol" = otter ] && [ "$(node_value "$tag" otter_quic)" != 0 ]; }; then
+    if udp_probeable_protocol "$protocol"; then
       udp_ports="$udp_ports $port"; udp_count=$((udp_count + 1))
     fi
   done <<< "$rows"
@@ -985,11 +986,7 @@ start_service() {
       return 1
     fi
   fi
-  if [ "${MM_TEST_MODE:-0}" != 1 ] && ! otter_sync_all; then
-    print_err "必需 otter 侧车未能就绪，核心更新失败；请检查本项目节点日志。"
-    stop_service || true
-    return 1
-  fi
+
   if [ "${MM_TEST_MODE:-0}" != 1 ]; then verify_data_plane_ready || { stop_service || true; return 1; }; fi
   if [ "${MM_DEFER_WATCHDOG_ENABLE:-0}" != 1 ] && ! ensure_watchdog_enabled; then
     stop_service || true

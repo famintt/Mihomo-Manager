@@ -109,7 +109,7 @@ python_port="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0
 MM_SUB_HTTP_TOKEN="$token" python3 -c "$(sub_http_python_code)" "$python_port" "$public" >>"$TEST_ROOT/python-http.log" 2>&1 & python_pid=$!; CLEANUP_PIDS+=("$python_pid")
 python_ready=0
 for _ in {1..30}; do
-  if curl -q -fsS --max-time 1 -o "$TEST_ROOT/python-body" "http://127.0.0.1:$python_port/$token.txt"; then python_ready=1; break; fi
+  if curl -q -fsS --max-time 1 -o "$TEST_ROOT/python-body" "http://127.0.0.1:$python_port/$token.txt" 2>/dev/null; then python_ready=1; break; fi
   kill -0 "$python_pid" 2>/dev/null || break
   sleep .1
 done
@@ -220,9 +220,11 @@ WORKER_FAKE_INVALID=1; reject sub_report; WORKER_FAKE_INVALID=0
 WORKER_FAKE_MANUAL=true; reject sub_report; WORKER_FAKE_MANUAL=false
 WORKER_FAKE_CHANGED=false; sub_report || fail 'unchanged Worker acknowledgement without nodes rejected'; WORKER_FAKE_CHANGED=true
 [ -s "$(sub_file)" ] && [ -s "$(sub_url_file)" ] || fail 'manual override lost uploaded payload or URL'
-sub_worker_formats "$(sub_worker_url)" | grep -F '?format=links' >/dev/null || fail 'raw Worker format missing'
-sub_worker_formats "$(sub_worker_url)" | grep -F '?format=clash&otter=1&snell=all' >/dev/null || fail 'OTTO Worker format missing'
-ok 'Worker semantic errors and manual override are explicit, raw/OTTO formats remain available'
+formats="$(sub_worker_formats "$(sub_worker_url)")"
+printf "%s\n" "$formats" | grep -F "?format=clash&snell=all" >/dev/null || fail "Snell Clash Worker format missing"
+[[ "$formats" != *otter=* ]] || fail "retired Otter subscription format is still advertised"
+
+ok "Worker semantic errors and manual override are explicit; raw and Snell formats remain available"
 
 # A response is one acknowledgement, never a JSON stream whose last value wins.
 for stream in duplicate invalid-first invalid-last; do

@@ -323,10 +323,10 @@ sub_report() {
 }
 
 # Worker formats have different protocol support. Keep the traditional URL stable
-# and expose the raw/OTTO choices explicitly instead of silently filtering nodes.
+# and expose raw and Snell choices without advertising the retired sidecar.
 sub_worker_formats() {
   local url="$1"
-  printf '全量原始节点：%s?format=links\nOTTO / Clash（含 Otter、Snell）：%s?format=clash&otter=1&snell=all\n' "$url" "$url"
+  printf "全量原始节点：%s?format=links\nClash（含 Snell）：%s?format=clash&snell=all\n" "$url" "$url"
 }
 
 sub_local_port() {
@@ -607,7 +607,7 @@ sub_status() {
   echo "订阅链接：${url:-未生成}"
   if [ "${mode}" = worker ] && [ -n "${url}" ]; then
     sub_worker_formats "${url}"
-    echo '默认 Base64 格式仅包含客户端通用 URI；Snell 与 Otter 请使用对应格式并确认客户端支持。'
+    echo '默认 Base64 格式仅包含客户端通用 URI；Snell 请使用对应格式并确认客户端支持。'
   fi
 }
 

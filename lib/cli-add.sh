@@ -143,7 +143,7 @@ cli_add() {
   done
   [ -n "$protocol" ] || { print_err "缺少 --protocol"; cli_add_usage; return 2; }
   protocol=$(printf '%s' "$protocol" | tr '[:upper:]' '[:lower:]')
-  case "$protocol" in reality|vless-reality|anytls|tuic|tuic-v5|hysteria2|hy2|socks5|argo|vless-argo|ws|vless-ws|vless-ws-tls|snell|snell-v5|snell-v6|otter|ot) ;; *) print_err "不支持的协议：$protocol"; return 2 ;; esac
+  case "$protocol" in reality|vless-reality|anytls|tuic|tuic-v5|hysteria2|hy2|socks5|argo|vless-argo|ws|vless-ws|vless-ws-tls|snell|snell-v5|snell-v6) ;; *) print_err "不支持的协议：$protocol"; return 2 ;; esac
   if [ "$port_supplied" = true ]; then port=$(cli_normalize_port "$port") || { print_err "端口无效"; return 2; }
   else port=$(random_free_port); port=$(cli_normalize_port "$port") || { print_err "随机端口无效"; return 2; }; fi
   if [ -n "$argo_port" ]; then argo_port=$(cli_normalize_port "$argo_port") || { print_err "Argo 端口无效"; return 2; }; fi
@@ -163,7 +163,6 @@ cli_add() {
       export snpt="$port"
       case "$protocol" in snell-v6) export sn_version=6 ;; *) export sn_version=5 ;; esac
       ;;
-    otter|ot) export otpt="$port"; [ -n "$sni" ] && export ot_sni="$sni" ;;
     socks5) export socks5pt="$port"; [ -n "$s5user" ] && export socks5_username="$s5user"; [ -n "$s5pass" ] && export socks5_password="$s5pass" ;;
     argo|vless-argo) export argo=vlpt argo_pt="$port"; [ -n "$argo_host" ] && export argo_cdn_host="$argo_host"; [ -n "$argo_port" ] && export argo_cdn_port="$argo_port" ;;
     ws|vless-ws|vless-ws-tls) export wspt="$port" ws_mode=cdn; [ -n "$sni" ] && export ws_cdn_sni="$sni" ;;
@@ -212,7 +211,7 @@ cli_status() {
 }
 
 cli_doctor() {
-  local fail=0 warn=0 cert avail_mb cc tags tag
+  local fail=0 warn=0 cert avail_mb cc tags
   printf '== %s doctor ==\n' "$SCRIPT_VERSION"
   if [ -x "$MIHOMO_BIN" ]; then print_ok "mihomo 内核可执行"; else print_err "mihomo 内核不可执行：$MIHOMO_BIN"; fail=1; fi
   if [ -s "$CONFIG_FILE" ]; then print_ok "配置文件存在"; else print_err "配置文件缺失：$CONFIG_FILE"; fail=1; fi
@@ -222,13 +221,6 @@ cli_doctor() {
   case "$(service_state)" in *运行中*) print_ok "服务运行中" ;; *未知*) print_warn "服务状态未知，查询未成功"; fail=1 ;; *) print_err "服务未运行"; fail=1 ;; esac
   if [ -r "$NODES_FILE" ]; then
     if tags="$(iter_node_tags)"; then
-      while IFS= read -r tag; do
-        [ -n "$tag" ] || continue
-        if [ "$(node_value "$tag" protocol)" = otter ]; then
-          if otter_node_ready "$tag"; then print_ok "Otter 侧车身份和监听就绪：$tag"
-          else print_err "Otter 侧车停止、身份未知或监听未就绪：$tag"; fail=1; fi
-        fi
-      done <<<"$tags"
       verify_data_plane_ready || fail=1
     else print_err "节点清单无法读取"; fail=1; fi
   else print_err "节点清单缺失或不可读"; fail=1; fi

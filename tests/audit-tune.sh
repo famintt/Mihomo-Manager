@@ -270,4 +270,55 @@ reject apply_sysctls "${BUFFER}"
 net_tune_runtime_restore "${SNAP}"
 assert_eq old-net.core.rmem_max "${MOCK_VALUES[net.core.rmem_max]}" 'runtime rollback after persistence failure'
 ok 'active transaction persistence failure propagates and runtime writes remain recoverable'
+(
+  id() { printf '0\n'; }
+  command_exists() { [ "$1" = sysctl ]; }
+  net_tune_requested() { return 0; }
+  get_tcp_buffer_cap_mb() { printf '32'; }
+  net_tune_candidates() { :; }
+  TUNE_SETTING_LOG="${TEST_ROOT}/setting-writes"
+  : >"${TUNE_SETTING_LOG}"
+  : >"${CALL_LOG}"
+  FAIL_PHASE=main
+  set_setting() { printf 'setting %s %s\n' "$1" "$2" >>"${CALL_LOG}"; printf 'called\n' >>"${TUNE_SETTING_LOG}"; }
+  apply_sysctls() {
+    printf 'main\n' >>"${CALL_LOG}"
+    case "${FAIL_PHASE}" in main) return 1;; main-INT) return 130;; esac
+    return 0
+  }
+  apply_sysctls_extra() {
+    printf 'extra\n' >>"${CALL_LOG}"
+    case "${FAIL_PHASE}" in extra) return 1;; extra-TERM) return 143;; esac
+    return 0
+  }
+  export MM_TEST_MODE=0
+  status=0
+  apply_network_tune || status=$?
+  assert_eq 1 "${status}" 'main sysctl soft failure status'
+  [ ! -s "${TUNE_SETTING_LOG}" ] || fail 'main sysctl failure persisted a buffer setting'
+  assert_eq main "$(cat "${CALL_LOG}")" 'main failure call order'
+
+  : >"${CALL_LOG}"; FAIL_PHASE=extra; status=0
+  apply_network_tune || status=$?
+  assert_eq 1 "${status}" 'extra sysctl soft failure status'
+  [ ! -s "${TUNE_SETTING_LOG}" ] || fail 'extra sysctl failure persisted a buffer setting'
+  assert_eq $'main\nextra' "$(cat "${CALL_LOG}")" 'extra failure call order'
+
+  : >"${CALL_LOG}"; FAIL_PHASE='main-INT'; status=0
+  apply_network_tune || status=$?
+  assert_eq 130 "${status}" 'main phase signal status preserved'
+  [ ! -s "${TUNE_SETTING_LOG}" ] || fail 'main signal persisted a buffer setting'
+
+  : >"${CALL_LOG}"; FAIL_PHASE='extra-TERM'; status=0
+  apply_network_tune || status=$?
+  assert_eq 143 "${status}" 'extra phase signal status preserved'
+  [ ! -s "${TUNE_SETTING_LOG}" ] || fail 'extra signal persisted a buffer setting'
+
+  : >"${CALL_LOG}"; FAIL_PHASE=none; status=0
+  apply_network_tune || status=$?
+  assert_eq 0 "${status}" 'successful tune status'
+  assert_eq $'main\nextra\nsetting net_tune_buffer_mb 32' "$(cat "${CALL_LOG}")" 'setting is committed after sysctls'
+  [ -s "${TUNE_SETTING_LOG}" ] || fail 'successful tune did not persist the setting'
+)
+ok 'apply_network_tune defers setting writes and preserves signal-style statuses'
 printf '1..%d\n' "${PASS}"

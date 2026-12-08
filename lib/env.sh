@@ -64,7 +64,7 @@ _SYSTEM_PORTS=""
 
 # 模块统一加载：source 顺序即依赖顺序，mm.sh / watchdog.sh / 安装校验共用。
 # 开发态优先读 SOURCE_ROOT（源码目录），否则读安装态 LIB_DIR。
-MM_MODULES=(env io fmt resources storage settings network cert render links node-add node-spec node-auto node-cmd argo otter tune speedtest service sub sub-report install menu cli-add cli)
+MM_MODULES=(env io fmt resources storage settings network cert render links node-add node-spec node-auto node-cmd argo tune speedtest service sub sub-report install menu cli-add cli)
 
 mm_module_path() {
   local m="$1"
@@ -154,7 +154,7 @@ rollback_pending_transaction() {
       return 1
     fi
   fi
-  if ! stop_service; then
+  if ! MM_PRESERVE_LEGACY_OTTER=1 stop_service; then
     print_err "无法停止待回退的服务，保留快照：$snapshot"
     return 1
   fi

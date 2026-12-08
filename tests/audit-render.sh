@@ -86,6 +86,16 @@ api_port="$(
 assert_eq 'external listener still selects next free API port during render' 19991 "$api_port"
 assert_eq 'selected API port is persisted' 'clash_api_port 19991' "$(<"$TEST_ROOT/api-port-changes")"
 
+# An empty socket table is a normal negative result, not an inherited ERR event.
+err_trap_log="$TEST_ROOT/err-trap.log"
+original_err_trap="$(trap -p ERR)"
+trap 'printf "ERR\n" >>"$err_trap_log"' ERR
+ss() { return 0; }
+assert_result 'empty listener scan returns no owner' 1 clash_api_port_held_by_other 19991
+eval "$original_err_trap"
+unset -f ss
+assert_eq 'empty listener scan emits no ERR trap' false "$([ -s "$err_trap_log" ] && printf true || printf false)"
+
 # YAML JSON scalar escaping retains controls, Unicode line separators, and parsed value.
 special=$'tab\tline\nreturn\rslash\\backslash'
 special+="'single' and \"double\" quote"
@@ -224,6 +234,18 @@ after="$(state_digest)"
 assert_eq 'AnyTLS failure removes generated certificate and restores state' "$before" "$after"
 assert_eq 'AnyTLS rollback clears marker' '' "${_AUTO_ROLLBACK_DIR:-}"
 assert_eq 'AnyTLS rollback releases lock' false "${LOCK_HELD:-false}"
+
+# API throughput arithmetic accepts fractional startTime, clamps future values, and omits malformed rates.
+clash_api_enabled() { return 0; }
+clash_api_fetch() { printf '%s' "$AUDIT_CONNECTIONS"; }
+date() { [ "${1:-}" = +%s ] && printf '%s' "$AUDIT_NOW"; }
+AUDIT_NOW=1010
+AUDIT_CONNECTIONS='{"connections":[{}],"downloadTotal":125000000,"uploadTotal":250000000,"startTime":"1000.75"}'
+assert_eq 'fractional API startTime' '1 连接 | 下行 100 Mbps | 上行 200 Mbps' "$(clash_api_conn_summary)"
+AUDIT_CONNECTIONS='{"connections":[{}],"downloadTotal":125000000,"uploadTotal":250000000,"startTime":"2000.25"}'
+assert_eq 'future API startTime clamps elapsed to zero' '1 连接 | 下行 0 Mbps | 上行 0 Mbps' "$(clash_api_conn_summary)"
+AUDIT_CONNECTIONS='{"connections":[{}],"downloadTotal":125000000,"uploadTotal":250000000,"startTime":"invalid"}'
+assert_eq 'invalid API startTime omits rates' '1 连接' "$(clash_api_conn_summary)"
 
 if [ "$fail" -ne 0 ]; then printf 'audit-render: %s passed, %s failed\n' "$pass" "$fail" >&2; exit 1; fi
 printf 'audit-render: %s passed\n' "$pass"

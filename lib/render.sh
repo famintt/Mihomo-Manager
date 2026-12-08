@@ -149,7 +149,12 @@ clash_api_port_held_by_other() {
     [ -n "$pid" ] || continue
     [ "$pid" = "$owner" ] && continue
     return 0
-  done < <(ss -lntpH "sport = :${port}" 2>/dev/null | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u || true)
+  done < <(
+    ss -lntpH "sport = :${port}" 2>/dev/null |
+      { grep -o 'pid=[0-9]*' || [ "$?" -eq 1 ]; } |
+      cut -d= -f2 |
+      sort -u
+  )
   return 1
 }
 
@@ -223,8 +228,9 @@ clash_api_conn_summary() {
   _up="$(printf '%s' "${_out}" | jq -r '.uploadTotal // empty' 2>/dev/null || true)"
   _start="$(printf '%s' "${_out}" | jq -r '.startTime // empty' 2>/dev/null || true)"
   # 速率 = 累计字节 ×8 / 运行秒数（downloadTotal/uploadTotal 为字节）
-  if [[ "${_down}" =~ ^[0-9]+$ ]] && [[ "${_up}" =~ ^[0-9]+$ ]] && [[ "${_start}" =~ ^[0-9.]+$ ]]; then
-    _elapsed="$(awk -v s="${_start}" 'BEGIN { e = systime() - s; printf "%d", e < 0 ? 0 : e }' 2>/dev/null || printf 0)"
+  if [[ "${_down}" =~ ^[0-9]+$ ]] && [[ "${_up}" =~ ^[0-9]+$ ]] && [[ "${_start}" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+    _elapsed=$(( $(date +%s) - ${_start%.*} ))
+    (( _elapsed < 0 )) && _elapsed=0
     printf '%s 连接 | 下行 %s | 上行 %s' \
       "${_active}" \
       "$(_fmt_mbps "${_down}" "${_elapsed}")" \
@@ -565,10 +571,6 @@ render_inbound_for_tag() {
     esac
     printf '    version: %s\n' "$snell_version" || return 1
     printf '    udp: true\n' || return 1
-    ;;
-  otter)
-    # otter 是独立侧车进程（otter-server），不写进 mihomo 入站配置。
-    return 0
     ;;
   socks5)
     printf '  - type: socks\n' || return 1

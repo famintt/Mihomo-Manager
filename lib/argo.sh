@@ -3,13 +3,23 @@ set -eEuo pipefail
 
 umask 077
 
+# Test fixtures may supply a private proc tree; production always uses /proc.
+managed_proc_root() {
+  if [ "${MM_TEST_MODE:-0}" = 1 ] && [ -n "${MM_TEST_PROC_ROOT:-}" ]; then
+    printf '%s' "${MM_TEST_PROC_ROOT}"
+  else
+    printf /proc
+  fi
+}
+
 # Linux /proc birth time rejects stale PID records, including zombies. The comm
 # field may contain spaces and parentheses, so remove it before counting fields.
 managed_proc_birth() {
-  local pid="$1" stat
+  local pid="$1" stat proc_root
   local -a fields
+  proc_root="$(managed_proc_root)" || return 1
   [[ "${pid}" =~ ^[1-9][0-9]{0,9}$ ]] && [ "${pid}" -gt 1 ] || return 1
-  IFS= read -r stat 2>/dev/null <"/proc/${pid}/stat" || return 1
+  IFS= read -r stat 2>/dev/null <"${proc_root}/${pid}/stat" || return 1
   read -r -a fields <<<"${stat##*) }"
   case "${fields[0]:-}" in '' | Z | X | x) return 1 ;; esac
   [[ "${fields[19]:-}" =~ ^[0-9]+$ ]] || return 1
@@ -17,31 +27,35 @@ managed_proc_birth() {
 }
 
 managed_proc_exe() {
-  local pid="$1" binary="$2" actual canonical
-  actual="$(readlink "/proc/${pid}/exe" 2>/dev/null)" || return 1
+  local pid="$1" binary="$2" actual canonical proc_root
+  proc_root="$(managed_proc_root)" || return 1
+  actual="$(readlink "${proc_root}/${pid}/exe" 2>/dev/null)" || return 1
   actual="${actual% (deleted)}"
   canonical="$(readlink -f -- "${binary}" 2>/dev/null)" || canonical="${binary}"
   [ "${actual}" = "${canonical}" ] || [ "${actual}" = "${binary}" ]
 }
 
 managed_proc_binary_name() {
-  local pid="$1" actual
-  actual="$(readlink "/proc/${pid}/exe" 2>/dev/null)" || return 1
+  local pid="$1" actual proc_root
+  proc_root="$(managed_proc_root)" || return 1
+  actual="$(readlink "${proc_root}/${pid}/exe" 2>/dev/null)" || return 1
   actual="${actual% (deleted)}"
   printf '%s' "${actual##*/}"
 }
 
 # Dynamically scoped output array. Preserve each NUL-separated argument.
 managed_proc_argv() {
-  local pid="$1" arg
+  local pid="$1" arg proc_root
   proc_argv=()
-  while IFS= read -r -d '' arg; do proc_argv+=("${arg}"); done 2>/dev/null <"/proc/${pid}/cmdline"
+  proc_root="$(managed_proc_root)" || return 1
+  while IFS= read -r -d '' arg; do proc_argv+=("${arg}"); done 2>/dev/null <"${proc_root}/${pid}/cmdline"
   [ "${#proc_argv[@]}" -gt 0 ]
 }
 
 managed_proc_log() {
-  local pid="$1" log="$2" output canonical
-  output="$(readlink "/proc/${pid}/fd/1" 2>/dev/null)" || return 1
+  local pid="$1" log="$2" output canonical proc_root
+  proc_root="$(managed_proc_root)" || return 1
+  output="$(readlink "${proc_root}/${pid}/fd/1" 2>/dev/null)" || return 1
   canonical="$(readlink -f -- "${log}" 2>/dev/null)" || canonical="${log}"
   [ "${output% (deleted)}" = "${canonical}" ] || [[ "${output% (deleted)}" == "${canonical}".[0-9]* ]]
 }

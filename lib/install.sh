@@ -304,7 +304,7 @@ install_project_candidate() {
     elif declare -F service_state >/dev/null 2>&1 && [ "$(service_state)" = 运行中 ]; then service_active=true
     fi
     install_stop_watchdog || failure=1
-    if [ "$failure" = 0 ]; then stop_service || failure=1; fi
+    if [ "$failure" = 0 ]; then MM_PRESERVE_LEGACY_OTTER=1 stop_service || failure=1; fi
     if [ "$failure" = 0 ] && declare -F stop_all_argo_nodes >/dev/null 2>&1; then stop_all_argo_nodes || failure=1; fi
     # Candidate sub_migrate verifies/stops legacy subscription processes with its new identity rules.
   fi
@@ -339,7 +339,7 @@ install_project_candidate() {
     print_err "候选版本安装/启动失败，正在恢复完整旧版本。"
     if [ "$stack" = 1 ]; then
       install_stop_watchdog || recovery_failed=1
-      stop_service || recovery_failed=1
+      MM_PRESERVE_LEGACY_OTTER=1 stop_service || recovery_failed=1
       if declare -F stop_all_argo_nodes >/dev/null 2>&1; then stop_all_argo_nodes || recovery_failed=1; fi
       if declare -F sub_stop >/dev/null 2>&1; then sub_stop || recovery_failed=1; fi
     fi
@@ -586,8 +586,451 @@ install_core_unit_enabled() {
   esac
 }
 
+otter_legacy_tag_valid() { [[ $1 =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; }
+
+otter_legacy_unit_name() {
+  otter_legacy_tag_valid "$1" || return 1
+  printf 'otter-%s.service\n' "${1#otter-}"
+}
+
+otter_legacy_unit_owned() {
+  local file="$1" tag="$2" unit dir i j
+  local -a expected=() actual=()
+  otter_legacy_tag_valid "$tag" || return 1
+  unit="$(otter_legacy_unit_name "$tag")" || return 1
+  [ "${file##*/}" = "$unit" ] && [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  [ ! -e "$file.d" ] && [ ! -L "$file.d" ] || return 1
+  dir="$BASE_DIR/otter/$tag"
+  expected=(
+    '[Unit]'
+    "Description=Otter Proxy Server ($tag)"
+    'After=network-online.target'
+    'Wants=network-online.target'
+    ''
+    '[Service]'
+    'Type=simple'
+    'NoNewPrivileges=yes'
+    'PrivateTmp=yes'
+    'ProtectSystem=strict'
+    'ProtectHome=yes'
+    'ProtectKernelTunables=yes'
+    'ProtectKernelModules=yes'
+    'ProtectControlGroups=yes'
+    'RestrictSUIDSGID=yes'
+    'RestrictNamespaces=yes'
+    'LockPersonality=yes'
+    'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX'
+    "ReadWritePaths=$dir"
+    "WorkingDirectory=$dir"
+    "ExecStart=$BASE_DIR/otter/bin/otter-server run --config $dir/server.toml"
+    'Restart=on-failure'
+    'RestartSec=3'
+    'LimitNOFILE=65536'
+    ''
+    '[Install]'
+    'WantedBy=multi-user.target'
+  )
+  mapfile -t actual <"$file" || return 1
+  [ "${#actual[@]}" = "${#expected[@]}" ] || [ "${#actual[@]}" = "$(( ${#expected[@]} + 1 ))" ] || return 1
+  j=0
+  for i in "${!expected[@]}"; do
+    if [ "$i" = 20 ] && [ "${#actual[@]}" = "$(( ${#expected[@]} + 1 ))" ]; then
+      [ "${actual[$j]}" = "Environment=LD_PRELOAD=$BASE_DIR/otter/bin/librescompat.so" ] || return 1
+      j=$((j + 1))
+    fi
+    [ "${actual[$j]}" = "${expected[$i]}" ] || return 1
+    j=$((j + 1))
+  done
+  [ "$j" = "${#actual[@]}" ]
+}
+
+otter_legacy_config_owned() {
+  local tag="$1" dir="$BASE_DIR/otter/$1" config="$BASE_DIR/otter/$1/server.toml"
+  otter_legacy_tag_valid "$tag" && [ -d "$dir" ] && [ ! -L "$dir" ] && [ -f "$config" ] && [ ! -L "$config" ] || return 1
+  [ "$(grep -Fxc -- "cert_file = \"$dir/server.crt\"" "$config" 2>/dev/null)" = 1 ] &&
+    [ "$(grep -Fxc -- "key_file = \"$dir/server.key\"" "$config" 2>/dev/null)" = 1 ]
+}
+
+otter_legacy_proc_matches() {
+  local pid="$1" tag="$2" bin="$BASE_DIR/otter/bin/otter-server" dir="$BASE_DIR/otter/$2"
+  [ ! -L "$bin" ] || return 1
+  managed_proc_exe "$pid" "$bin" && managed_proc_argv "$pid" || return 1
+  [ "${#proc_argv[@]}" = 4 ] && [ "${proc_argv[0]}" = "$bin" ] && [ "${proc_argv[1]}" = run ] &&
+    [ "${proc_argv[2]}" = --config ] && [ "${proc_argv[3]}" = "$dir/server.toml" ]
+}
+
+otter_legacy_proc_candidate_state() {
+  local pid="$1" stage="${2:-unknown}" bin="$BASE_DIR/otter/bin/otter-server" proc_root proc_dir actual canonical stat rest state flags arg
+  local -a fields=() proc_argv=()
+  [[ "$pid" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+  proc_root="$(managed_proc_root)" || return 2
+  proc_dir="$proc_root/$pid"
+  [ -d "$proc_dir" ] || return 1
+  if actual="$(readlink "$proc_dir/exe" 2>/dev/null)"; then
+    actual="${actual% (deleted)}"
+    canonical="$(readlink -f -- "$bin" 2>/dev/null)" || canonical="$bin"
+    [ "$actual" = "$canonical" ] || [ "$actual" = "$bin" ] || return 1
+    return 0
+  fi
+  [ -d "$proc_dir" ] || return 1
+  if IFS= read -r stat 2>/dev/null <"$proc_dir/stat"; then
+    rest="${stat##*) }"
+    read -r -a fields <<<"$rest"
+    state="${fields[0]:-}"; flags="${fields[6]:-}"
+    case "$state" in Z | X | x) return 1 ;; esac
+    # PF_KTHREAD (Linux stat field 9) proves this is not a user process.
+    if [[ "$flags" =~ ^[0-9]{1,10}$ ]] && (( (10#$flags & 2097152) != 0 )); then return 1; fi
+  fi
+  [ -d "$proc_dir" ] || return 1
+  if [ "$stage" = executable ] && managed_proc_argv "$pid" && [ -n "${proc_argv[0]:-}" ]; then
+    # Before identifying an Otter candidate, readable unrelated argv can rule it out.
+    # Never use this shortcut after the old executable/config has been observed.
+    for arg in "${proc_argv[@]}"; do
+      case "$arg" in "$bin" | */otter-server | "$BASE_DIR"/otter/*/server.toml) return 2 ;; esac
+    done
+    return 1
+  fi
+  return 2
+}
+
+otter_legacy_proc_identity_failure() {
+  local pid="$1" tag="${2:-unknown}" stage="$3" state
+  if otter_legacy_proc_candidate_state "$pid" "$stage"; then state=0; else state=$?; fi
+  [ "$state" = 1 ] && return 0
+  print_err "旧 Otter 进程身份在 ${stage} 阶段无法确认稳定，拒绝回收：${tag}/${pid}"
+  return 1
+}
+
+otter_legacy_collect_processes() {
+  local proc_root bin entry pid tag config birth current
+  local -a proc_argv=()
+  local -A seen_tags=()
+  bin="$BASE_DIR/otter/bin/otter-server"
+  [ ! -L "$bin" ] || return 0
+  proc_root="$(managed_proc_root)" || return 1
+  [ -d "$proc_root" ] || return 0
+  for entry in "$proc_root"/[0-9]*; do
+    [ -d "$entry" ] || continue
+    pid="${entry##*/}"
+    [[ "$pid" =~ ^[1-9][0-9]{0,9}$ ]] || continue
+    if ! managed_proc_exe "$pid" "$bin"; then
+      if otter_legacy_proc_identity_failure "$pid" unknown executable; then continue; else return 1; fi
+    fi
+    if ! managed_proc_argv "$pid"; then
+      if otter_legacy_proc_identity_failure "$pid" unknown argv; then continue; else return 1; fi
+    fi
+    if [ "${#proc_argv[@]}" != 4 ]; then continue; fi
+    if [ "${proc_argv[0]}" != "$bin" ] || [ "${proc_argv[1]}" != run ] || [ "${proc_argv[2]}" != --config ]; then continue; fi
+    config="${proc_argv[3]}"
+    case "$config" in "$BASE_DIR"/otter/*/server.toml) ;; *) continue ;; esac
+    tag="${config%/server.toml}"; tag="${tag##*/}"
+    if ! otter_legacy_tag_valid "$tag"; then continue; fi
+    if [ "$config" != "$BASE_DIR/otter/$tag/server.toml" ]; then continue; fi
+    if ! birth="$(managed_proc_birth "$pid" 2>/dev/null)"; then
+      if otter_legacy_proc_identity_failure "$pid" "$tag" birth-time-read; then continue; else return 1; fi
+    fi
+    if ! otter_legacy_proc_matches "$pid" "$tag"; then
+      if otter_legacy_proc_identity_failure "$pid" "$tag" identity-recheck; then continue; else return 1; fi
+    fi
+    if ! current="$(managed_proc_birth "$pid" 2>/dev/null)"; then
+      if otter_legacy_proc_identity_failure "$pid" "$tag" second-birth-read; then continue; else return 1; fi
+    fi
+    if [ "$birth" != "$current" ]; then
+      if otter_legacy_proc_identity_failure "$pid" "$tag" birth-time-change; then continue; else return 1; fi
+    fi
+    if [ -n "${seen_tags[$tag]:-}" ]; then print_err "同一配置发现多个完全匹配的 Otter 进程，拒绝自动回收：$tag"; return 1; fi
+    seen_tags["$tag"]="$pid"
+    printf '%s\t%s\t%s\n' "$tag" "$pid" "$birth"
+  done
+}
+
+otter_legacy_tag_preflight() {
+  local tag="$1" unit_dir="${OTTER_SYSTEMD_UNIT_DIR:-/etc/systemd/system}" unit_file pidfile pid identity
+  otter_legacy_tag_valid "$tag" || return 1
+  unit_file="$unit_dir/$(otter_legacy_unit_name "$tag")" || return 1
+  if [ -e "$unit_file" ] || [ -L "$unit_file" ]; then
+    otter_legacy_unit_owned "$unit_file" "$tag" && systemd_available || { print_err "拒绝处理无法确认归属的 Otter 单元：$unit_file"; return 1; }
+  fi
+  pidfile="$BASE_DIR/otter/$tag/pid"
+  if [ -e "$pidfile" ] || [ -L "$pidfile" ]; then
+    [ -f "$pidfile" ] && [ ! -L "$pidfile" ] || return 1
+    identity="$(managed_pid_read "$pidfile" otter_legacy_proc_matches "$tag" 2>/dev/null)" && return 0
+    read -r pid _ <"$pidfile" || return 0
+    if [[ "$pid" =~ ^[1-9][0-9]{0,9}$ ]] && managed_proc_birth "$pid" >/dev/null 2>&1; then
+      print_err "Otter PID 文件指向无法验证归属的活动进程：$pidfile"; return 1
+    fi
+  fi
+}
+
+retire_legacy_otter_records() {
+  local tags tag protocol retired=""
+  validate_storage_tables || return 1
+  tags="$(iter_node_tags)" || return 1
+  while IFS= read -r tag; do
+    [ -n "$tag" ] || continue
+    protocol="$(node_value "$tag" protocol)" || return 1
+    [ "$protocol" = otter ] || continue
+    otter_legacy_tag_preflight "$tag" && delete_node_records "$tag" || return 1
+    retired+="$tag"$'\n'
+  done <<<"$tags"
+  if [ -n "$retired" ]; then
+    invalidate_port_caches || return 1
+    print_warn "检测到旧 Otter 节点：已在可回滚事务中从节点表退役，提交后清理侧车。"
+    printf '%s' "$retired"
+  fi
+}
+
+otter_legacy_collect_tags() {
+  local unit_dir="${OTTER_SYSTEMD_UNIT_DIR:-/etc/systemd/system}" file tag root dir proc_records proc_tag proc_pid proc_birth archive_root archive
+  local -A found=()
+  for file in "$unit_dir"/otter-*.service; do
+    [ -f "$file" ] && [ ! -L "$file" ] || continue
+    tag="$(sed -nE 's/^Description=Otter Proxy Server \(([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})\)$/\1/p' "$file" | head -n 1)"
+    [ -n "$tag" ] && otter_legacy_unit_owned "$file" "$tag" && found["$tag"]=1
+  done
+  root="$BASE_DIR/otter"
+  if [ -d "$root" ] && [ ! -L "$root" ]; then
+    for dir in "$root"/*; do
+      [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+      tag="${dir##*/}"; [ "$tag" = bin ] && continue
+      otter_legacy_tag_valid "$tag" || continue
+      if [ -e "$dir/pid" ] || [ -L "$dir/pid" ] || otter_legacy_config_owned "$tag"; then found["$tag"]=1; fi
+    done
+  fi
+  proc_records="$(otter_legacy_collect_processes)" || return 1
+  while IFS=$'\t' read -r proc_tag proc_pid proc_birth; do
+    [ -z "$proc_tag" ] || found["$proc_tag"]=1
+  done <<<"$proc_records"
+  archive_root="$BASE_DIR/backups/otter-retired"
+  if [ -d "$archive_root" ] && [ ! -L "$archive_root" ]; then
+    for archive in "$archive_root"/*; do
+      [ -d "$archive" ] && [ ! -L "$archive" ] || continue
+      tag="${archive##*/}"
+      otter_legacy_tag_valid "$tag" && [ ! -e "$archive/COMPLETE" ] && found["$tag"]=1
+    done
+  fi
+  for tag in "${!found[@]}"; do printf '%s\n' "$tag"; done
+}
+
+otter_stop_legacy_services() {
+  [ "${MM_PRESERVE_LEGACY_OTTER:-0}" = 1 ] && return 0
+  local tags tag unit_dir="${OTTER_SYSTEMD_UNIT_DIR:-/etc/systemd/system}" unit unit_file pidfile identity pid birth state active enabled
+  local processes proc_tag proc_pid proc_birth current
+  tags="$(otter_legacy_collect_tags)" || return 1
+  processes="$(otter_legacy_collect_processes)" || return 1
+  while IFS= read -r tag; do
+    [ -n "$tag" ] || continue
+    otter_legacy_tag_preflight "$tag" || return 1
+    unit="$(otter_legacy_unit_name "$tag")" || return 1; unit_file="$unit_dir/$unit"
+    if [ -e "$unit_file" ] || [ -L "$unit_file" ]; then
+      active=false; enabled=false
+      systemctl is-active --quiet "$unit" && active=true
+      systemctl is-enabled --quiet "$unit" && enabled=true
+      if [ "$active" = true ] || [ "$enabled" = true ]; then systemctl disable --now "$unit" >/dev/null 2>&1 || return 1; fi
+      state="$(systemctl show --property=ActiveState --value "$unit")" || return 1
+      [ "$state" = inactive ] || { print_err "旧 Otter 单元未确认停止，保留其文件：$unit"; return 1; }
+    fi
+    pidfile="$BASE_DIR/otter/$tag/pid"
+    if [ -e "$pidfile" ] || [ -L "$pidfile" ]; then
+      if identity="$(managed_pid_read "$pidfile" otter_legacy_proc_matches "$tag" 2>/dev/null)"; then
+        read -r pid birth <<<"$identity"
+        current="$(managed_proc_birth "$pid" 2>/dev/null)" || return 1
+        [ "$current" = "$birth" ] && otter_legacy_proc_matches "$pid" "$tag" || return 1
+        managed_pid_stop "$pid" "$birth" || return 1
+      fi
+    fi
+    while IFS=$'\t' read -r proc_tag proc_pid proc_birth; do
+      [ "$proc_tag" = "$tag" ] || continue
+      if ! current="$(managed_proc_birth "$proc_pid" 2>/dev/null)"; then
+        if otter_legacy_proc_identity_failure "$proc_pid" "$tag" pre-signal-birth; then continue; else return 1; fi
+      fi
+      [ "$current" = "$proc_birth" ] && otter_legacy_proc_matches "$proc_pid" "$tag" || return 1
+      managed_pid_stop "$proc_pid" "$proc_birth" || return 1
+      otter_legacy_proc_identity_failure "$proc_pid" "$tag" after-stop || return 1
+    done <<<"$processes"
+  done <<<"$tags"
+}
+
+otter_legacy_archive_root() {
+  local root="$BASE_DIR/backups/otter-retired"
+  [ ! -L "$BASE_DIR" ] && [ ! -L "$BASE_DIR/backups" ] && [ ! -L "$root" ] || return 1
+  mkdir -p "$BASE_DIR/backups" "$root" && chmod 0700 "$root" || return 1
+  [ -d "$root" ] && [ ! -L "$root" ] && [ -O "$root" ] && [ "$(stat -c %a -- "$root")" = 700 ] || return 1
+  printf '%s' "$root"
+}
+
+otter_legacy_archive_source() {
+  local tag="$1" name="$2" unit_dir="${OTTER_SYSTEMD_UNIT_DIR:-/etc/systemd/system}" unit
+  case "$name" in
+    unit.service) unit="$(otter_legacy_unit_name "$tag")" || return 1; printf '%s/%s\n' "$unit_dir" "$unit" ;;
+    server.toml|server.crt|server.key|pid) printf '%s/otter/%s/%s\n' "$BASE_DIR" "$tag" "$name" ;;
+    otter-server|librescompat.so) printf '%s/otter/bin/%s\n' "$BASE_DIR" "$name" ;;
+    *) return 1 ;;
+  esac
+}
+
+otter_legacy_archive_candidates() {
+  local tag="$1" unit_dir="${OTTER_SYSTEMD_UNIT_DIR:-/etc/systemd/system}" unit unit_file dir path name
+  unit="$(otter_legacy_unit_name "$tag")" || return 1
+  unit_file="$unit_dir/$unit"
+  if [ -e "$unit_file" ] || [ -L "$unit_file" ]; then
+    otter_legacy_unit_owned "$unit_file" "$tag" || return 1
+    printf 'unit.service\n'
+  fi
+  dir="$BASE_DIR/otter/$tag"
+  if [ -d "$dir" ] && [ ! -L "$dir" ] && otter_legacy_config_owned "$tag"; then
+    for name in server.toml server.crt server.key pid; do
+      path="$dir/$name"
+      if [ -e "$path" ] || [ -L "$path" ]; then
+        [ -f "$path" ] && [ ! -L "$path" ] || return 1
+        printf '%s\n' "$name"
+      fi
+    done
+  fi
+  for name in otter-server librescompat.so; do
+    path="$BASE_DIR/otter/bin/$name"
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      [ -f "$path" ] && [ ! -L "$path" ] || continue
+      printf '%s\n' "$name"
+    fi
+  done
+}
+
+otter_legacy_archive_copy_file() {
+  local source="$1" name="$2" stage="$3" target
+  target="$stage/$name"
+  [ -f "$source" ] && [ ! -L "$source" ] || return 1
+  cp -- "$source" "$target" && chmod 0600 "$target" || return 1
+  [ -f "$target" ] && [ ! -L "$target" ] && [ -O "$target" ] && [ "$(stat -c '%a:%h' -- "$target")" = 600:1 ]
+}
+
+otter_legacy_archive_verify() {
+  local target="$1" hash name path expected actual complete_count=0
+  local -a names=()
+  [ -d "$target" ] && [ ! -L "$target" ] && [ -O "$target" ] && [ "$(stat -c %a -- "$target")" = 700 ] || return 1
+  [ -f "$target/SHA256SUMS" ] && [ ! -L "$target/SHA256SUMS" ] && [ -O "$target/SHA256SUMS" ] && [ "$(stat -c '%a:%h' -- "$target/SHA256SUMS")" = 600:1 ] || return 1
+  while read -r hash name; do
+    [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || return 1
+    case "$name" in unit.service|server.toml|server.crt|server.key|pid|otter-server|librescompat.so) ;; *) return 1 ;; esac
+    path="$target/$name"
+    [ -f "$path" ] && [ ! -L "$path" ] && [ -O "$path" ] && [ "$(stat -c '%a:%h' -- "$path")" = 600:1 ] || return 1
+    names+=("$name")
+  done <"$target/SHA256SUMS"
+  [ "${#names[@]}" -gt 0 ] || return 1
+  (cd "$target" && sha256sum -c SHA256SUMS >/dev/null 2>&1) || return 1
+  if [ -e "$target/COMPLETE" ] || [ -L "$target/COMPLETE" ]; then
+    [ -f "$target/COMPLETE" ] && [ ! -L "$target/COMPLETE" ] && [ -O "$target/COMPLETE" ] && [ "$(stat -c '%a:%h' -- "$target/COMPLETE")" = 600:1 ] || return 1
+    complete_count=1
+  fi
+  expected=$(( ${#names[@]} + 1 + complete_count ))
+  actual="$(find "$target" -type f -print | wc -l)"
+  [ "$actual" -eq "$expected" ] || return 1
+  [ -z "$(find "$target" -mindepth 1 -type d -print -quit)" ]
+}
+
+otter_legacy_archive_hash_matches() {
+  local source="$1" archived="$2" source_hash archive_hash
+  [ -f "$source" ] && [ ! -L "$source" ] && [ -f "$archived" ] && [ ! -L "$archived" ] || return 1
+  source_hash="$(sha256sum -- "$source")" && archive_hash="$(sha256sum -- "$archived")" || return 1
+  source_hash="${source_hash%% *}"; archive_hash="${archive_hash%% *}"
+  [ "$source_hash" = "$archive_hash" ]
+}
+
+otter_legacy_archive_prepare() {
+  local tag="$1" root target stage candidates name source
+  local -a names=()
+  root="$(otter_legacy_archive_root)" || return 1
+  target="$root/$tag"
+  candidates="$(otter_legacy_archive_candidates "$tag")" || return 1
+  if [ -e "$target" ] || [ -L "$target" ]; then
+    otter_legacy_archive_verify "$target" || { print_err "旧 Otter 归档冲突或校验失败，保留源文件：$target"; return 1; }
+    while IFS= read -r name; do
+      [ -n "$name" ] || continue
+      source="$(otter_legacy_archive_source "$tag" "$name")" || return 1
+      otter_legacy_archive_hash_matches "$source" "$target/$name" || { print_err "旧 Otter 源文件与归档不一致，保留源文件：$source"; return 1; }
+    done <<<"$candidates"
+    printf '%s' "$target"
+    return 0
+  fi
+  while IFS= read -r name; do [ -z "$name" ] || names+=("$name"); done <<<"$candidates"
+  [ "${#names[@]}" -gt 0 ] || { printf ''; return 0; }
+  stage="$(mktemp -d "$root/.$tag.XXXXXX")" || return 1
+  chmod 0700 "$stage" || { rm -rf -- "$stage"; return 1; }
+  for name in "${names[@]}"; do
+    source="$(otter_legacy_archive_source "$tag" "$name")" || { rm -rf -- "$stage"; return 1; }
+    otter_legacy_archive_copy_file "$source" "$name" "$stage" || { rm -rf -- "$stage"; return 1; }
+  done
+  (cd "$stage" && for name in "${names[@]}"; do sha256sum -- "$name" || exit 1; done) >"$stage/SHA256SUMS" || { rm -rf -- "$stage"; return 1; }
+  chmod 0600 "$stage/SHA256SUMS" || { rm -rf -- "$stage"; return 1; }
+  otter_legacy_archive_verify "$stage" || { rm -rf -- "$stage"; return 1; }
+  mv -- "$stage" "$target" || { rm -rf -- "$stage"; return 1; }
+  otter_legacy_archive_verify "$target" || return 1
+  printf '%s' "$target"
+}
+
+otter_legacy_archive_cleanup() {
+  local tag="$1" target="$2" hash name source unit unit_file changed=0 temp complete candidates
+  [ -n "$target" ] || return 0
+  otter_legacy_archive_verify "$target" || return 1
+  candidates="$(otter_legacy_archive_candidates "$tag")" || return 1
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    [ -f "$target/$name" ] && otter_legacy_archive_hash_matches "$(otter_legacy_archive_source "$tag" "$name")" "$target/$name" || { print_err "旧 Otter 归档缺少当前源文件，保留：$name"; return 1; }
+  done <<<"$candidates"
+  while read -r hash name; do
+    source="$(otter_legacy_archive_source "$tag" "$name")" || return 1
+    if [ -e "$source" ] || [ -L "$source" ]; then
+      otter_legacy_archive_hash_matches "$source" "$target/$name" || { print_err "旧 Otter 源文件与归档不一致，保留：$source"; return 1; }
+    fi
+  done <"$target/SHA256SUMS"
+  unit="$(otter_legacy_unit_name "$tag")" || return 1
+  unit_file="${OTTER_SYSTEMD_UNIT_DIR:-/etc/systemd/system}/$unit"
+  while read -r hash name; do
+    source="$(otter_legacy_archive_source "$tag" "$name")" || return 1
+    if [ -e "$source" ] || [ -L "$source" ]; then
+      [ -f "$source" ] && [ ! -L "$source" ] || return 1
+      rm -f -- "$source" || return 1
+      [ "$source" = "$unit_file" ] && changed=1
+    fi
+  done <"$target/SHA256SUMS"
+  rmdir -- "$BASE_DIR/otter/$tag" 2>/dev/null || true
+  rmdir -- "$BASE_DIR/otter/bin" 2>/dev/null || true
+  rmdir -- "$BASE_DIR/otter" 2>/dev/null || true
+  complete="$target/COMPLETE"
+  if [ ! -e "$complete" ]; then
+    temp="$(mktemp "$target/.COMPLETE.XXXXXX")" || return 1
+    chmod 0600 "$temp" && mv -- "$temp" "$complete" || { rm -f -- "$temp"; return 1; }
+  fi
+  [ "$changed" = 1 ] && OTTER_LEGACY_UNIT_CHANGED=1
+  return 0
+}
+
+otter_retire_legacy_artifacts() {
+  local tag tags tag_file="${1:-}" archive failed=0
+  local -A found=() archives=()
+  OTTER_LEGACY_UNIT_CHANGED=0
+  if [ -n "$tag_file" ]; then
+    [ -f "$tag_file" ] && [ ! -L "$tag_file" ] || return 1
+    while IFS= read -r tag; do [ -z "$tag" ] || { otter_legacy_tag_valid "$tag" || return 1; found["$tag"]=1; }; done <"$tag_file"
+  fi
+  tags="$(otter_legacy_collect_tags)" || return 1
+  while IFS= read -r tag; do [ -z "$tag" ] || found["$tag"]=1; done <<<"$tags"
+  for tag in "${!found[@]}"; do otter_legacy_tag_preflight "$tag" || return 1; done
+  otter_stop_legacy_services || return 1
+  for tag in "${!found[@]}"; do
+    archive="$(otter_legacy_archive_prepare "$tag")" || { failed=1; continue; }
+    archives["$tag"]="$archive"
+  done
+  [ "$failed" = 0 ] || return 1
+  for tag in "${!found[@]}"; do
+    otter_legacy_archive_cleanup "$tag" "${archives[$tag]:-}" || failed=1
+  done
+  if [ "$OTTER_LEGACY_UNIT_CHANGED" = 1 ]; then systemctl daemon-reload >/dev/null 2>&1 || failed=1; fi
+  return "$failed"
+}
+
 install_core_snapshot_runtime() {
-  local txn="$1" existing=false active=false backend=direct unit key tags tag identity port enabled
+  local txn="$1" existing=false active=false backend=direct unit key tags identity port enabled
   [ ! -e "$MIHOMO_BIN" ] && [ ! -e "$CONFIG_FILE" ] && [ ! -e "$SYSTEMD_SERVICE_FILE" ] &&
     [ ! -e "$OPENRC_SERVICE_FILE" ] || existing=true
   if systemd_available; then backend=systemd
@@ -617,15 +1060,11 @@ install_core_snapshot_runtime() {
     fi
   fi
   : >"$txn/argo-active.tsv" || return 1
-  : >"$txn/otter-active.tsv" || return 1
+
   if [ -f "$NODES_FILE" ]; then
     tags="$(iter_node_tags)" || return 1
     while IFS= read -r tag; do
       [ -n "$tag" ] || continue
-      if [ "$(node_value "$tag" protocol)" = otter ]; then
-        if otter_node_running "$tag"; then printf '%s\n' "$tag" >>"$txn/otter-active.tsv" || return 1; fi
-        continue
-      fi
       [ "$(node_value "$tag" protocol)" = vless-argo ] || continue
       if argo_node_running "$tag"; then
         identity="$(managed_pid_read "$RUNTIME_DIR/$tag.pid" argo_proc_matches "$LOG_DIR/$tag.cloudflared.log" "" "")" || return 1
@@ -642,23 +1081,8 @@ install_core_snapshot_runtime() {
 }
 
 install_core_snapshot_assets() {
-  local txn="$1" path i=0 tag tags unit legacy
+  local txn="$1" path i=0
   local -a paths=("$MIHOMO_BIN" "$CLOUDFLARED_BIN" "${SYSCTL_D_DIR:-/etc/sysctl.d}/99-mihomo-manager-net-tune.conf" "${SYSCTL_D_DIR:-/etc/sysctl.d}/98-mihomo-manager-net-tune-extra.conf")
-  # A failed core restart may migrate an old generic Otter unit. Record both
-  # owned names (including absence) before any stop so rollback restores bytes.
-  : >"$txn/otter-unit-enabled.tsv" || return 1
-  tags=""
-  if [ -f "$NODES_FILE" ]; then tags="$(iter_node_tags)" || return 1; fi
-  while IFS= read -r tag; do
-    [ -n "$tag" ] && [ "$(node_value "$tag" protocol)" = otter ] || continue
-    unit="$(otter_service_unit "$tag")"; legacy="${unit%/*}/otter-${tag#otter-}.service"
-    if [ -e "$unit" ] || [ -L "$unit" ]; then otter_unit_owned "$unit" "$tag" || return 1; fi
-    paths+=("$unit")
-    if { [ ! -e "$legacy" ] && [ ! -L "$legacy" ]; } || otter_unit_owned "$legacy" "$tag"; then paths+=("$legacy"); fi
-    if systemd_available && unit="$(otter_existing_unit "$tag")"; then
-      printf '%s\t%s\n' "${unit##*/}" "$(install_core_unit_enabled "${unit##*/}")" >>"$txn/otter-unit-enabled.tsv" || return 1
-    fi
-  done <<<"$tags"
   mkdir -p "$txn/assets" || return 1
   : >"$txn/asset-paths" || return 1
   for path in "${paths[@]}"; do
@@ -748,6 +1172,28 @@ install_core_restore_assets() {
   return "$failed"
 }
 
+install_core_restore_tune_assets() {
+  local txn="$1" path i=0 tmp failed=0 expected_main="${SYSCTL_D_DIR:-/etc/sysctl.d}/99-mihomo-manager-net-tune.conf" expected_extra="${SYSCTL_D_DIR:-/etc/sysctl.d}/98-mihomo-manager-net-tune-extra.conf"
+  [ -f "$txn/asset-paths" ] && [ ! -L "$txn/asset-paths" ] || return 1
+  while IFS= read -r path; do
+    if [ "$i" -ge 2 ]; then
+      if { [ "$i" = 2 ] && [ "$path" != "$expected_main" ]; } || { [ "$i" = 3 ] && [ "$path" != "$expected_extra" ]; } || [ "$i" -gt 3 ]; then
+        failed=1
+      elif [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then
+        failed=1
+      elif [ -f "$txn/assets/present.$i" ]; then
+        tmp="$(mktemp "${path}.mm-tune-restore.XXXXXX")" || { failed=1; i=$((i+1)); continue; }
+        if ! cp -a -- "$txn/assets/$i" "$tmp" || ! mv -fT -- "$tmp" "$path"; then rm -f -- "$tmp"; failed=1; fi
+      else
+        rm -f -- "$path" || failed=1
+      fi
+    fi
+    i=$((i+1))
+  done <"$txn/asset-paths"
+  [ "$i" = 4 ] || failed=1
+  return "$failed"
+}
+
 # Existing Argo/subscription processes keep their old executable inode while the
 # file is atomically replaced. Restarting quick tunnels would change their URL.
 install_core_verify_dependents() {
@@ -827,34 +1273,6 @@ install_core_restore_runtime() {
   [ "$verify" = false ] || install_core_verify_dependents "$txn"
 }
 
-install_restore_otter_activity() {
-  local txn="$1" tag unit enabled failed=0 attempt ready
-  if [ -s "$txn/otter-unit-enabled.tsv" ] && systemd_available; then
-    systemctl daemon-reload >/dev/null 2>&1 || return 1
-    while IFS=$'\t' read -r unit enabled; do
-      [ -n "$unit" ] || continue
-      case "$enabled" in
-        enabled) systemctl enable "$unit" >/dev/null 2>&1 || failed=1 ;;
-        enabled-runtime) systemctl disable "$unit" >/dev/null 2>&1 && systemctl enable --runtime "$unit" >/dev/null 2>&1 || failed=1 ;;
-        disabled|static|indirect|generated|transient) systemctl disable "$unit" >/dev/null 2>&1 || failed=1 ;;
-        *) failed=1 ;;
-      esac
-    done <"$txn/otter-unit-enabled.tsv"
-  fi
-  while IFS= read -r tag; do
-    [ -n "$tag" ] || continue
-    # Recovery must start the restored original unit without regenerating or
-    # migrating it; direct-process hosts still use the normal exact identity.
-    if systemd_available && unit="$(otter_existing_unit "$tag")"; then
-      if systemctl start "${unit##*/}" >/dev/null 2>&1; then
-        ready=false
-        for attempt in 1 2 3 4 5; do if otter_node_ready "$tag"; then ready=true; break; fi; sleep 1; done
-        [ "$ready" = true ] || failed=1
-      else failed=1; fi
-    else otter_start_node "$tag" || failed=1; fi
-  done <"$txn/otter-active.tsv"
-  return "$failed"
-}
 
 install_core_cleanup() {
   local txn="$1" path
@@ -879,8 +1297,7 @@ install_core_rollback() {
     print_warn "核心事务未提交，恢复旧资产和启停状态：$txn"
     install_stop_watchdog || failed=1
     install_core_stop_new_dependents "$txn" || failed=1
-    if [ -f "$txn/.service-touched" ]; then stop_service || failed=1; fi
-    if [ -f "$txn/.service-touched" ]; then otter_stop_all >/dev/null 2>&1 || failed=1; fi
+    if [ -f "$txn/.service-touched" ]; then MM_PRESERVE_LEGACY_OTTER=1 stop_service || failed=1; fi
     if [ "$failed" = 0 ] && install_core_verify_snapshot "$txn"; then
       # Restore all old bytes even if a kernel runtime value cannot be restored.
       local sysctl_failed=0
@@ -891,7 +1308,7 @@ install_core_rollback() {
       install_core_restore_metadata "$txn" || failed=1
       [ "$sysctl_failed" = 0 ] || failed=1
       if [ "$failed" = 0 ]; then install_core_restore_runtime "$txn" true || failed=1; fi
-      if [ "$failed" = 0 ]; then install_restore_otter_activity "$txn" || failed=1; fi
+
     else failed=1; fi
   fi
   if [ "$failed" = 0 ]; then install_core_cleanup "$txn" || failed=1; fi
@@ -909,19 +1326,28 @@ install_core_rollback() {
 }
 
 install_core_apply() {
-  local txn="$1" existing active
+  local txn="$1" existing active tune_status=0
   existing="$(install_core_value "$txn" existing)" || return 1
   active="$(install_core_value "$txn" service-active)" || return 1
   init_storage && prepare_mihomo_candidate "$txn/candidates" || return 1
   if argo_required; then prepare_cloudflared_candidate "$txn/candidates" || return 1; fi
   install_stop_watchdog || return 1
-  if [ "$active" = true ]; then touch "$txn/.service-touched" && stop_service || return 1; fi
+  if [ "$active" = true ]; then touch "$txn/.service-touched" && MM_PRESERVE_LEGACY_OTTER=1 stop_service || return 1; fi
   sync_project_assets_from_source || return 1
   install_atomic_file "$txn/candidates/mihomo" "$MIHOMO_BIN" 0755 || return 1
   if [ -f "$txn/candidates/cloudflared" ]; then install_atomic_file "$txn/candidates/cloudflared" "$CLOUDFLARED_BIN" 0755 || return 1; fi
+  local retired_otter_tags
+  retired_otter_tags="$(retire_legacy_otter_records)" || return 1
+  printf '%s' "$retired_otter_tags" >"$txn/otter-tags.tsv" || return 1
   ensure_low_memory_guard && render_config || return 1
-  # 容器/精简内核可能禁止写 sysctl（Oracle NAT 只读）：调优失败只告警，不能回滚核心安装。
-  apply_network_tune || print_warn "网络调优未应用（容器只读 sysctl 或精简内核），已跳过，不影响节点运行。"
+  # 容器/精简内核可能禁止写 sysctl：回滚部分调优后告警，不阻断核心安装。
+  if apply_network_tune; then :; else tune_status=$?; fi
+  if [ "$tune_status" -ge 128 ]; then return "$tune_status"; fi
+  if [ "$tune_status" != 0 ]; then
+    print_warn "网络调优未应用（容器只读 sysctl 或精简内核），已跳过，不影响节点运行。"
+    if [ -d "$txn/sysctl" ]; then net_tune_runtime_restore "$txn/sysctl" || print_warn "网络运行值恢复失败，保留恢复材料：$txn/sysctl"; fi
+    install_core_restore_tune_assets "$txn" || print_warn "网络调优文件恢复失败，保留核心恢复材料：$txn"
+  fi
   if systemd_available; then create_systemd_units || return 1
   elif openrc_available; then create_openrc_units || return 1; fi
   if [ "$existing" = false ] || [ "$active" = true ]; then
@@ -998,8 +1424,16 @@ install_core_space_check() {
   return 0
 }
 
+install_core_retire_committed_otter() {
+  local txn="${1:-}" tag_file
+  [ -n "$txn" ] && [ -d "$txn" ] && [ ! -L "$txn" ] || return 1
+  tag_file="$txn/otter-tags.tsv"
+  [ -f "$tag_file" ] && [ ! -L "$tag_file" ] || return 1
+  otter_retire_legacy_artifacts "$tag_file"
+}
+
 install_core() {
-  local acquired=false txn="" failed=0 old_defer="${MM_DEFER_WATCHDOG_ENABLE-}"
+  local acquired=false txn="" failed=0 failure_status=1 old_defer="${MM_DEFER_WATCHDOG_ENABLE-}"
   [ -z "${_AUTO_ROLLBACK_DIR:-}${_CORE_TRANSACTION_DIR:-}${_CORE_RECOVERY_FAILED_DIR:-}" ] || { print_err '存在未提交或未完整恢复的事务，拒绝安装。'; return 1; }
   ensure_dependencies || return 1
   if [ "${LOCK_HELD:-false}" != true ] || [ "${LOCK_OWNER_PID:-}" != "$BASHPID" ]; then acquire_lock || return 1; acquired=true; fi
@@ -1016,15 +1450,22 @@ install_core() {
     unset NET_TUNE_RUNTIME_SNAPSHOT_DIR
     print_info "核心旧代恢复材料已保留：$txn"
     update_stage_record core complete || failed=1
+    if ! install_core_retire_committed_otter "$txn"; then
+      print_warn "核心更新已提交，但旧 Otter 侧车回收失败；恢复材料保留，可重试 mm core。"
+      failed=1
+    fi
     install_core_prune_history "$txn" || { print_warn "已完成核心更新，但已提交历史回收失败；保留材料。"; failed=1; }
   else
+    failure_status=$?
     failed=1
     install_core_rollback || failed=1
     update_stage_record core failed "v${SCRIPT_VERSION}" "核心安装失败；检查保留的事务目录" || true
   fi
   if [ -n "$old_defer" ]; then export MM_DEFER_WATCHDOG_ENABLE="$old_defer"; else unset MM_DEFER_WATCHDOG_ENABLE; fi
   [ "$acquired" != true ] || release_lock
-  [ "$failed" = 0 ]
+  [ "$failed" = 0 ] && return 0
+  [ "$failure_status" -lt 128 ] || return "$failure_status"
+  return 1
 }
 
 latest_release_tag() {
@@ -1214,10 +1655,10 @@ uninstall_snapshot_cleanup() {
 # Full recovery data lives on persistent storage outside BASE_DIR. The manager
 # lock stays in /run; putting copies there can exhaust a small tmpfs or lose them.
 uninstall_snapshot() {
-  local txn="$1" path tag tags unit i=0 special
-  mkdir -m 0700 "$txn/project" "$txn/full" "$txn/otter-units" || return 1
+  local txn="$1" path i=0 special
+  mkdir -m 0700 "$txn/project" "$txn/full" || return 1
   install_snapshot_paths "$txn/project" && install_core_snapshot_runtime "$txn" || return 1
-  : >"$txn/full-paths"; : >"$txn/otter-unit-paths"
+  : >"$txn/full-paths"
   for path in "$BASE_DIR" "$MIHOMO_BIN"; do
     [ ! -L "$path" ] || return 1
     printf '%s\n' "$path" >>"$txn/full-paths" || return 1
@@ -1228,24 +1669,12 @@ uninstall_snapshot() {
     fi
     i=$((i+1))
   done
-  tags="$(iter_node_tags)" || return 1
-  i=0
-  while IFS= read -r tag; do
-    [ -n "$tag" ] && [ "$(node_value "$tag" protocol)" = otter ] || continue
-    if unit="$(otter_existing_unit "$tag")"; then
-      printf '%s\n' "$unit" >>"$txn/otter-unit-paths" && cp -a -- "$unit" "$txn/otter-units/$i" || return 1
-      if systemd_available; then
-        printf '%s\t%s\n' "${unit##*/}" "$(install_core_unit_enabled "${unit##*/}")" >>"$txn/otter-unit-enabled.tsv" || return 1
-      fi
-      i=$((i+1))
-    fi
-  done <<<"$tags"
   (cd "$txn" && find . -type f ! -name UNINSTALL-MANIFEST.sha256 -exec sha256sum {} + >UNINSTALL-MANIFEST.sha256) || return 1
   (cd "$txn" && sha256sum -c UNINSTALL-MANIFEST.sha256 >/dev/null) && touch "$txn/.ready"
 }
 
 uninstall_restore() {
-  local txn="$1" path i=0 tag ignored unit enabled failed=0
+  local txn="$1" path i=0 ignored failed=0
   [ -f "$txn/.ready" ] && [ ! -L "$txn" ] &&
     (cd "$txn" && sha256sum -c UNINSTALL-MANIFEST.sha256 >/dev/null) || return 1
   # Restore the full data tree and binary before project files and activity.
@@ -1256,11 +1685,6 @@ uninstall_restore() {
     i=$((i+1))
   done <"$txn/full-paths"
   install_restore_paths "$txn/project" || failed=1
-  i=0
-  while IFS= read -r path; do
-    [ ! -L "$path" ] && cp -a -- "$txn/otter-units/$i" "$path" || failed=1
-    i=$((i+1))
-  done <"$txn/otter-unit-paths"
   [ "$failed" = 0 ] || return 1
   # Do not compare old PID identities: a deliberately stopped process gets a new PID.
   install_core_restore_runtime "$txn" true false || failed=1
@@ -1268,7 +1692,7 @@ uninstall_restore() {
     [ -n "$tag" ] || continue
     argo_node_running "$tag" || start_argo_node "$tag" || failed=1
   done <"$txn/argo-active.tsv"
-  install_restore_otter_activity "$txn" || failed=1
+
   if [ -s "$txn/sub-http.identity" ]; then sub_http_start || failed=1; fi
   if [ -s "$txn/sub-tunnel.identity" ]; then sub_tunnel_start || failed=1; fi
   # The restored whitelist must be applied even when the main unit starts directly.
@@ -1287,6 +1711,10 @@ uninstall_project() {
   # Close the check/acquire gap before any snapshot or stop operation.
   if ! uninstall_preflight; then [ "$acquired" != true ] || release_lock; return 1; fi
   recovery_root="$(uninstall_recovery_root_prepare)" && uninstall_space_check "$recovery_root" || { [ "$acquired" != true ] || release_lock; return 1; }
+  if ! otter_retire_legacy_artifacts || ! retire_legacy_otter_records >/dev/null; then
+    print_err "旧 Otter 退役未完成，拒绝创建卸载快照。"
+    [ "$acquired" != true ] || release_lock; return 1
+  fi
   txn="$(mktemp -d "$recovery_root/.uninstall.XXXXXX")" || { [ "$acquired" != true ] || release_lock; return 1; }
   chmod 0700 "$txn" || { [ "$acquired" != true ] || release_lock; return 1; }
   if ! uninstall_snapshot "$txn"; then
@@ -1313,9 +1741,6 @@ uninstall_project() {
     elif openrc_available; then
       if [ -f "$OPENRC_SERVICE_FILE" ]; then rc-update del "$SERVICE_NAME" default >/dev/null 2>&1 || failed=1; fi
       if [ "$failed" = 0 ]; then rm -f -- "$OPENRC_SERVICE_FILE" || failed=1; fi
-    fi
-    if [ "$failed" = 0 ]; then
-      while IFS= read -r path; do rm -f -- "$path" || failed=1; done <"$txn/otter-unit-paths"
     fi
     if systemd_available; then systemctl daemon-reload >/dev/null 2>&1 || failed=1; fi
   fi
@@ -1347,7 +1772,7 @@ uninstall_rollback() {
     printf '%s\n' rolled-back >"$txn/status" || failed=1
   fi
   if [ "$failed" = 0 ]; then
-    print_warn "卸载失败；已恢复安装文件及先前活动组件。临时隧道重启后域名可能改变。"
+    print_warn "卸载失败；已恢复安装文件及受管理组件。旧 Otter 侧车不会在回滚中自动重启。临时隧道重启后域名可能改变。"
     uninstall_snapshot_cleanup "$txn" || print_warn "已完成回滚，快照清理失败，保留：$txn"
   else
     _CORE_RECOVERY_FAILED_DIR="$txn"

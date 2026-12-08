@@ -129,10 +129,6 @@ EOF
       "${name//,/，}" "$host" "$port" "$password" \
       "$(node_value "$tag" snell_version 2>/dev/null || printf 6)"
     ;;
-  otter)
-    # otter 只能由 otter-client 导入，链接由节点目录里的邀请信息生成。
-    otter_node_link "$tag" || return 1
-    ;;
   anytls)
     # 批量编码 password + name（一次 jq 子进程，原逐字段 2 fork）
     {
