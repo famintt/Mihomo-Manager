@@ -110,7 +110,10 @@ export MM_MIHOMO_VALIDATION_LOG="${TEST_ROOT}/mihomo-validation.log" MM_MIHOMO_S
 : >"${MM_MIHOMO_START_LOG}"
 
 # --- v1.2.5：订阅上报变化检测 / WS 自签 ---
-assert_eval_true "VERSION 合法且与 bootstrap PROJECT_VERSION 一致" 'v="$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"; [[ "${v}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && grep -qx "PROJECT_VERSION=\"${v}\"" "${ROOT_DIR}/install.sh"'
+mm_version="$(tr -d '\r\n' < "${ROOT_DIR}/VERSION")"
+bootstrap_version="$(sed -n 's/^PROJECT_VERSION="\([^"]*\)"$/\1/p' "${ROOT_DIR}/install.sh")"
+assert_eval_true "VERSION 使用合法版本号" '[[ "${mm_version}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+assert_eq "bootstrap PROJECT_VERSION 与 VERSION 一致" "${mm_version}" "${bootstrap_version}"
 assert_eval_true "UI WS 证书默认自签" 'grep -q '\''id="ws_cert_mode"'\'' "${ROOT_DIR}/interface/index.html" && grep -q '\''value="self" selected'\'' "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI WS 自定义证书默认隐藏" 'grep -q '\''id="ws-custom-cert" style="display:none"'\'' "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI WS 端口标明源站回源" 'grep -q "源站回源端口（TLS）" "${ROOT_DIR}/interface/index.html"'
