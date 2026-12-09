@@ -14,8 +14,6 @@ export LOCK_ROOT="$TEST_ROOT/locks" LOCK_FILE="$TEST_ROOT/locks/shared.lock"
 export PUBLIC_IP_CACHE=8.8.8.8
 source "$ROOT_DIR/mm.sh"
 MTP_BIN="$TEST_ROOT/bin/mtp"
-otter_sync_all() { return 0; }
-otter_stop_all() { return 0; }
 core_version_matches_pin() { return 0; }
 cleanup() { release_lock; rm -rf -- "$TEST_ROOT"; }
 trap cleanup EXIT
@@ -606,7 +604,6 @@ ok "降权命令行引号转义保持原参数" shell_quote_roundtrip
   sanitize_permissions() { wd_call sanitize; }
   ensure_log_rotation() { wd_call logs; }
   reconcile_state() { wd_call reconcile; }
-  ensure_otter_nodes() { wd_call otter; }
   ensure_singbox() { wd_call recover; }
   ensure_argo_nodes() { wd_call argo; }
   ensure_sub() { wd_call sub; }
@@ -627,21 +624,36 @@ ok "降权命令行引号转义保持原参数" shell_quote_roundtrip
   WD_FAIL=recover
   : >"$WD_TRACE"
   no "watchdog propagates core recovery failure" watchdog_main
-  ok "failed core recovery cannot reach Argo or metrics" test "$(<"$WD_TRACE")" = $'lock\ntraps\ninit_storage\nsanitize\nlogs\nreconcile\notter\nrecover\nunlock'
+  ok "failed core recovery cannot reach Argo or metrics" test "$(<"$WD_TRACE")" = $'lock\ntraps\ninit_storage\nsanitize\nlogs\nreconcile\nrecover\nunlock'
   WD_FAIL=argo
   : >"$WD_TRACE"
   no "watchdog propagates tunnel recovery failure" watchdog_main
-  ok "failed tunnel recovery cannot write metrics" test "$(<"$WD_TRACE")" = $'lock\ntraps\ninit_storage\nsanitize\nlogs\nreconcile\notter\nrecover\nargo\nunlock'
+  ok "failed tunnel recovery cannot write metrics" test "$(<"$WD_TRACE")" = $'lock\ntraps\ninit_storage\nsanitize\nlogs\nreconcile\nrecover\nargo\nunlock'
   WD_FAIL=sub
   : >"$WD_TRACE"
   no "watchdog propagates subscription recovery failure" watchdog_main
-  ok "failed subscription recovery cannot write metrics" test "$(<"$WD_TRACE")" = $'lock\ntraps\ninit_storage\nsanitize\nlogs\nreconcile\notter\nrecover\nargo\nsub\nunlock'
+  ok "failed subscription recovery cannot write metrics" test "$(<"$WD_TRACE")" = $'lock\ntraps\ninit_storage\nsanitize\nlogs\nreconcile\nrecover\nargo\nsub\nunlock'
   WD_FAIL=""
   : >"$WD_TRACE"
   ok "successful watchdog round releases the acquired lock" watchdog_main
-  ok "watchdog orders mutations after lock and releases last" test "$(<"$WD_TRACE")" = $'lock\ntraps\ninit_storage\nsanitize\nlogs\nreconcile\notter\nrecover\nargo\nsub\nmetrics\nsanitize\nunlock'
+  ok "watchdog orders mutations after lock and releases last" test "$(<"$WD_TRACE")" = $'lock\ntraps\ninit_storage\nsanitize\nlogs\nreconcile\nrecover\nargo\nsub\nmetrics\nsanitize\nunlock'
   ok "watchdog round never calls runtime installers" test ! -e "$WD_INSTALL"
 )
+# A retired helper left in a recovery chain short-circuits every later step (the otter_sync_all
+# regression), so assert the shipped watchdog references only helpers that actually exist.
+watchdog_helpers_defined() {
+  local fn body
+  body="$(sed -n '/^watchdog_main()/,/^}/p' "$ROOT_DIR/scripts/watchdog.sh")" || return 1
+  [ -n "$body" ] || return 1
+  for fn in $(printf '%s\n' "$body" | grep -oE '(reconcile_state|ensure_[a-z_]+|init_storage|sanitize_permissions|ensure_log_rotation|write_metrics_line)' | sort -u); do
+    grep -rqE "^[[:space:]]*${fn}\(\)" "$ROOT_DIR/scripts/watchdog.sh" "$ROOT_DIR/lib" || {
+      printf 'undefined watchdog helper in recovery chain: %s\n' "$fn" >&2
+      return 1
+    }
+  done
+}
+ok "watchdog recovery chain only calls helpers that ship with the project" watchdog_helpers_defined
+ok "watchdog no longer references the retired otter sync helper" test "$(grep -c otter_sync_all "$ROOT_DIR/scripts/watchdog.sh" || true)" = 0
 # Optional kernel validation uses an explicitly supplied, previously verified executable.
 if [ -n "$REAL_MIHOMO_BIN" ] && [ -x "$REAL_MIHOMO_BIN" ]; then
   (
