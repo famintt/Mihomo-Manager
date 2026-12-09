@@ -6,7 +6,7 @@ const path = require('node:path');
 const html = fs.readFileSync(path.join(__dirname, '../interface/index.html'), 'utf8');
 let script = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>'));
 script = script.slice(0, script.indexOf('/* ---------------- 主题'));
-script += 'window.__test={buildSbm:buildSbm,validateForm:validateForm,regen:regen,syncSub:syncSub,syncOtter:syncOtter,applyCommandText:applyCommandText};})();';
+script += 'window.__test={buildSbm:buildSbm,validateForm:validateForm,regen:regen,syncSub:syncSub,applyCommandText:applyCommandText};})();';
 const nodes = new Map();
 function element(id) {
   if (!nodes.has(id)) {
@@ -64,19 +64,6 @@ console.log('ok 1 - preview masks model secrets including encoded PEM; real comm
   assert.equal(window.__test.buildSbm(true), '');
   console.log('ok 6 - Sub-Store machine slug is optional and still validated when supplied');
   set('sub-machine', '');
-  set('otpt', '24444'); set('ot-quic-window', ''); window.__test.syncOtter();
-  assert(!window.__test.buildSbm(true).includes('ot_quic_window='));
-  set('ot-quic-window', 'high');
-  assert(window.__test.buildSbm(true).includes("ot_quic_window='high'"));
-  set('otpt', ''); window.__test.syncOtter();
-  assert(element('ot-quic-window').disabled && !window.__test.buildSbm(true).includes('ot_quic_window='));
-  console.log('ok 7 - Otter QUIC window defaults to auto and emits only an explicit choice');
-  set('vlrt', '443'); set('otpt', '24445'); set('ot-quic-window', 'high'); window.__test.regen();
-  assert(!element('ot-quic-window').disabled);
-  assert(element('cmd').value.includes("ot_quic_window='high'"));
-  console.log('ok 8 - programmatic Otter port changes refresh the QUIC control during regeneration');
-  window.__test.applyCommandText("otpt=24444 ot_quic_window='default' mm ins");
-  assert.equal(element('ot-quic-window').value, 'default');
-  assert(window.__test.buildSbm(false).includes("ot_quic_window='default'"));
-  console.log('ok 9 - command import preserves an explicit Otter window choice');
+  assert(!preview.includes('ot_quic_window') && !preview.includes('otpt='));
+  console.log('ok 7 - retired Otter QUIC option no longer reaches generated commands');
 })().catch(e => { console.error(e); process.exitCode = 1; });

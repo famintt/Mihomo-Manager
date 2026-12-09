@@ -36,6 +36,7 @@ setup_live() {
   printf 'old-service\n' >"$SYSTEMD_SERVICE_FILE"; printf 'old-watchdog-unit\n' >"$SYSTEMD_WATCHDOG_SERVICE_FILE"; printf 'old-timer\n' >"$SYSTEMD_WATCHDOG_TIMER_FILE"; printf 'stable-state\n' >"$CONFIG_FILE"
   chmod 0644 "$LIB_DIR/env.sh" "$LIB_DIR/VERSION" "$UPSTREAM_ENV"; chmod 0755 "$INSTALL_BIN" "$MIHOMO_BIN" "$MTP_BIN" "$WATCHDOG_TARGET"
   SCRIPT_VERSION=1.2.7; : >"$EVENTS"; SERVICE_ACTIVE=true; SERVICE_ENABLED=true; WATCHDOG_SERVICE_ACTIVE=true; WATCHDOG_SERVICE_ENABLED=true; WATCHDOG_TIMER_ACTIVE=true; WATCHDOG_TIMER_ENABLED=true; FAIL_START_VERSION=""; FAIL_OLD_START=false; FAIL_STOP_SERVICE=false; FAIL_SYSTEMCTL_MATCH=""; FAIL_SYSTEMCTL_ONCE=false; FAIL_DAEMON_RELOAD_ONCE=false; CRONTAB_CONTENT=$'backup-job\n*/5 * * * * '"$WATCHDOG_TARGET"; rm -rf -- "${LIB_DIR}.mm-stage."* "${LIB_DIR}.mm-old."*
+  UNIT_LOAD_STATE=inactive; FAIL_SYSTEMCTL_STOP_MISSING=false
 }
 make_candidate() {
   local root="$1" version="$2" path digest
@@ -114,9 +115,9 @@ systemctl() {
   case "$op" in
     is-active) case "$unit" in "$SERVICE_NAME") [ "$SERVICE_ACTIVE" = true ];; "$WATCHDOG_SERVICE_NAME") [ "$WATCHDOG_SERVICE_ACTIVE" = true ];; "$WATCHDOG_TIMER_NAME") [ "$WATCHDOG_TIMER_ACTIVE" = true ];; *) return 3;; esac;;
     is-enabled) case "$unit" in "$SERVICE_NAME") [ "$SERVICE_ENABLED" = true ];; "$WATCHDOG_SERVICE_NAME") [ "$WATCHDOG_SERVICE_ENABLED" = true ];; "$WATCHDOG_TIMER_NAME") [ "$WATCHDOG_TIMER_ENABLED" = true ];; *) return 1;; esac;;
-    show) printf 'inactive\n' ;;
+    show) printf '%s\n' "$UNIT_LOAD_STATE" ;;
     start) case "$unit" in "$SERVICE_NAME") SERVICE_ACTIVE=true;; "$WATCHDOG_SERVICE_NAME") WATCHDOG_SERVICE_ACTIVE=true;; "$WATCHDOG_TIMER_NAME") WATCHDOG_TIMER_ACTIVE=true;; esac;;
-    stop) case "$unit" in "$SERVICE_NAME") SERVICE_ACTIVE=false;; "$WATCHDOG_SERVICE_NAME") WATCHDOG_SERVICE_ACTIVE=false;; "$WATCHDOG_TIMER_NAME") WATCHDOG_TIMER_ACTIVE=false;; esac;;
+    stop) case "$unit" in "$SERVICE_NAME") SERVICE_ACTIVE=false;; "$WATCHDOG_SERVICE_NAME") WATCHDOG_SERVICE_ACTIVE=false;; "$WATCHDOG_TIMER_NAME") WATCHDOG_TIMER_ACTIVE=false;; esac; if [ "$FAIL_SYSTEMCTL_STOP_MISSING" = true ]; then return 5; fi;;
     enable) case "$unit" in "$SERVICE_NAME") SERVICE_ENABLED=true; [ "${2:-}" != --now ] || SERVICE_ACTIVE=true;; "$WATCHDOG_SERVICE_NAME") WATCHDOG_SERVICE_ENABLED=true; [ "${2:-}" != --now ] || WATCHDOG_SERVICE_ACTIVE=true;; "$WATCHDOG_TIMER_NAME") WATCHDOG_TIMER_ENABLED=true; [ "${2:-}" != --now ] || WATCHDOG_TIMER_ACTIVE=true;; esac;;
     disable) case "$unit" in "$SERVICE_NAME") SERVICE_ENABLED=false; [ "${2:-}" != --now ] || SERVICE_ACTIVE=false;; "$WATCHDOG_SERVICE_NAME") WATCHDOG_SERVICE_ENABLED=false; [ "${2:-}" != --now ] || WATCHDOG_SERVICE_ACTIVE=false;; "$WATCHDOG_TIMER_NAME") WATCHDOG_TIMER_ENABLED=false; [ "${2:-}" != --now ] || WATCHDOG_TIMER_ACTIVE=false;; esac;;
     *) return 0;;
@@ -329,4 +330,23 @@ case "${_CORE_RECOVERY_FAILED_DIR:-}" in "$MM_UNINSTALL_RECOVERY_ROOT"/.uninstal
 [ -f "$_CORE_RECOVERY_FAILED_DIR/.ready" ] && [ "$(stat -c %a "$_CORE_RECOVERY_FAILED_DIR")" = 700 ] || fail_test 'private recovery materials missing'
 [ "$(stat -c %a "$MM_UNINSTALL_RECOVERY_ROOT")" = 700 ] || fail_test 'persistent recovery root is not private'
 ok 'incomplete recovery retains its verified full snapshot only in private persistent storage'
+# 半状态回归：installer 只在 config 存在时走升级分支，此时服务单元可能已被手工删除。
+setup_live; : >"$EVENTS"
+rm -f "$SYSTEMD_SERVICE_FILE"
+UNIT_LOAD_STATE=not-found; FAIL_SYSTEMCTL_STOP_MISSING=true
+stop_half_state() (
+  # 用真实 stop_service，绕开上面的流程存根。
+  . "${ROOT}/lib/service.sh"
+  stop_mihomo_pid_file() { return 0; }
+  socks5_whitelist_cleanup() { return 0; }
+  otter_stop_legacy_services() { return 0; }
+  stop_service
+)
+if ! stop_half_state >"$TEMP/stop-half-state.out" 2>&1; then fail_test 'missing service unit blocked stop_service on a half-state install'; fi
+ok 'missing service unit does not fail stop_service (half-state upgrade path)'
+setup_live; : >"$EVENTS"
+UNIT_LOAD_STATE=loaded; FAIL_SYSTEMCTL_STOP_MISSING=true
+if stop_half_state >"$TEMP/stop-unit-present.out" 2>&1; then fail_test 'stop_service ignored a failure while the unit still exists'; fi
+ok 'genuine stop failure is still reported while the unit exists'
+UNIT_LOAD_STATE=loaded; FAIL_SYSTEMCTL_STOP_MISSING=false
 printf 'PASS: %s isolated installer audit assertions\n' "$N"

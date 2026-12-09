@@ -776,6 +776,21 @@ socks5_whitelist_apply() {
   return 0
 }
 
+# 服务单元是否真实存在（systemd 已加载或磁盘留存单元文件，或 OpenRC 脚本存在）。
+# 半状态安装（只剩配置/二进制、单元被手工删除）时用它区分「停止失败」与「本来就没装」。
+service_unit_installed() {
+  local state=""
+  if systemd_available; then
+    state="$(systemctl show -p LoadState --value "$SERVICE_NAME" 2>/dev/null || true)"
+    case "$state" in
+      '' | not-found) [ -e "${SYSTEMD_SERVICE_FILE:-}" ] && return 0; return 1 ;;
+      *) return 0 ;;
+    esac
+  fi
+  [ -n "${OPENRC_SERVICE_FILE:-}" ] && [ -e "${OPENRC_SERVICE_FILE}" ] && return 0
+  return 1
+}
+
 stop_service() {
   local log_file="${BASE_DIR}/logs/mihomo.log" reason_file="${BASE_DIR}/logs/stop_reason.log" prev_file="${BASE_DIR}/logs/stop_reason.prev.log" rc=0
   if [ -s "$log_file" ]; then
@@ -786,8 +801,12 @@ stop_service() {
     tail -n 50 "$log_file" >"$reason_file" 2>/dev/null || true
     chmod 600 "$reason_file" 2>/dev/null || true
   fi
-  if systemd_available; then systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || rc=1
-  elif openrc_available; then rc-service "$SERVICE_NAME" stop >/dev/null 2>&1 || rc=1; fi
+  if systemd_available; then
+    # 单元已被移除时 systemctl stop 返回非 0，但没有服务可停，不应阻塞安装/卸载。
+    if ! systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 && service_unit_installed; then rc=1; fi
+  elif openrc_available; then
+    if ! rc-service "$SERVICE_NAME" stop >/dev/null 2>&1 && service_unit_installed; then rc=1; fi
+  fi
   stop_mihomo_pid_file || rc=1
   if [ "$rc" = 0 ] && declare -F otter_stop_legacy_services >/dev/null 2>&1; then otter_stop_legacy_services || rc=1; fi
   if [ "$rc" = 0 ]; then socks5_whitelist_cleanup || rc=1; fi
