@@ -102,11 +102,11 @@ e885d38c18adbbc471122ed4192ae2749586b92a945692b79edd07a332e321a5
 1. **BusyBox 的 setpriv 不能降权**：Alpine 精简镜像里 `/bin/setpriv -> busybox`，只有能力位参数，`--reuid` 直接报 `unrecognized option`，服务永远无法以 `mihomo` 用户启动。现在先做功能探测，失败依次回退 `su-exec`、`su`，并按 UID/GID 数字参数传递；启动路径与配置校验路径共用同一套判定。
 2. **父目录阻止服务用户穿越**：Alpine 的 `/usr/local/etc` 默认 `0700 root:root`，即使配置、证书、目录权限全对，服务用户也读不到 `config.yaml`（实测 26 台 Alpine 全部如此，Debian 默认 `0755` 无此问题）。现在部署时逐级检查 `BASE_DIR` 的祖先目录，只对缺少 other-execute 的目录补 `o+x` 并打印告警。
 3. **低内存主机就绪等待过短**：128MB 的 BR-Oracle-nat 在负载高时冷启动 mihomo 超过默认等待，被判“数据面就绪失败”并回滚。默认重试次数改为按内存自适应（`MemTotal < 256MB` 时 30 次，否则 10 次），仍可用 `MM_READINESS_RETRIES` 覆盖。
-4. **出网经代理时分享链接地址错误**：US-Firadio 的出网走 WARP，自动探测到的是 `104.28.195.192`（代理出口），不是入站可达地址，客户端连接必然超时。新增 `public_ip_pin`（`settings.json`，或环境变量 `MM_PUBLIC_IP` 临时覆盖）：固定值优先于自动探测与 TTL 缓存，且非法或私网地址直接拒绝而不是静默回退。
+4. **出网经代理时分享链接地址错误**：US-Firadio 的出网走 WARP，自动探测到的是 代理出口地址，不是入站可达地址，客户端连接必然超时。新增 `public_ip_pin`（`settings.json`，或环境变量 `MM_PUBLIC_IP` 临时覆盖）：固定值优先于自动探测与 TTL 缓存，且非法或私网地址直接拒绝而不是静默回退。
 
 端到端验收使用真实 mihomo v1.19.31 作为客户端（不是模拟握手）：把每个节点的分享链接导入本地客户端，逐个节点请求 `https://www.gstatic.com/generate_204` 与 `https://api.ipify.org`，要求分别返回 204 与 200。并行跑客户端会在本机互相干扰、产生假超时，因此最终判定一律串行复核。
 
-未完成项与限制：**US-Oracle-SJC-nat（`159.54.162.50:21035`）从测试端始终无法建立 SSH 连接**，该机保持原状、仍是 Xray-Manager，未做任何改动；临时 Argo 域名在每次重装/重建后都会更换，交付时附的是当前有效链接。
+未完成项与限制：**US-Oracle-SJC-nat从测试端始终无法建立 SSH 连接**，该机保持原状、仍是 Xray-Manager，未做任何改动；临时 Argo 域名在每次重装/重建后都会更换，交付时附的是当前有效链接。
 ## 迁移注意事项
 
 - Worker 服务端位于外部项目。必须在服务端实施只读、每机上报、管理员三类权限并撤销旧共享 token；本仓库客户端修改不能代替服务端授权。

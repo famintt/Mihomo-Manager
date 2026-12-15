@@ -215,67 +215,49 @@ tcp_probeable_protocol() {
   return 1
 }
 
-# P2：当前 TCP 可探活节点数量（无节点或无 TCP 类节点时输出 0）。
+collect_tcp_probe_ports() {
+  local rows tag protocol port
+  rows="$(node_meta_bulk)" || return 1
+  while IFS=$'\t' read -r tag protocol port _; do
+    [ -n "$tag" ] && tcp_probeable_protocol "$protocol" || continue
+    [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$port" -le 65535 ] || return 1
+    probe_ports+=("$port")
+  done <<<"$rows"
+}
+
 tcp_probeable_node_count() {
-  local tag protocol cnt=0
-  [ -f "${NODES_FILE}" ] || {
-    printf '0'
-    return 0
-  }
-  while IFS= read -r tag; do
-    [ -n "${tag}" ] || continue
-    protocol="$(node_value "$tag" "protocol")"
-    if tcp_probeable_protocol "${protocol}"; then
-      cnt=$((cnt + 1))
+  local -a probe_ports=()
+  collect_tcp_probe_ports || return 1
+  printf '%s' "${#probe_ports[@]}"
+}
+
+probe_tcp_group() {
+  local port job status=1
+  local -a jobs=()
+  for port in "$@"; do
+    if [ "${MM_PROBE_PARALLEL:-1}" != 1 ]; then
+      if probe_tcp_port 127.0.0.1 "$port" "${MM_PROBE_TIMEOUT_S:-2}"; then return 0; fi
+      continue
     fi
-  done < <(iter_node_tags)
-  printf '%s' "${cnt}"
+    probe_tcp_port 127.0.0.1 "$port" "${MM_PROBE_TIMEOUT_S:-2}" &
+    jobs+=("$!")
+    [ "${#jobs[@]}" -lt 16 ] && continue
+    for job in "${jobs[@]}"; do
+      if wait "$job" 2>/dev/null; then status=0; fi
+    done
+    [ "$status" = 0 ] && return 0
+    jobs=()
+  done
+  for job in "${jobs[@]}"; do
+    if wait "$job" 2>/dev/null; then status=0; fi
+  done
+  return "$status"
 }
 
 any_node_port_alive() {
-  local tag port protocol _status=1
-  local -a jobs=()
-  [ -f "${NODES_FILE}" ] || return 1
-  if [ "${MM_PROBE_PARALLEL:-1}" = "1" ]; then
-    # A2：全节点端口并行探活，任一成功即判定存活；
-    # 10 个死节点从串行 ≈20s 降到 ≈MM_PROBE_TIMEOUT_S（默认 2s）。
-    # P2：仅探 TCP 类协议，hy2/tuic 纯 UDP 节点一律跳过（TCP 探活不适用）。
-    while IFS= read -r tag; do
-      [ -n "${tag}" ] || continue
-      protocol="$(node_value "$tag" "protocol" 2>/dev/null || true)"
-      if ! tcp_probeable_protocol "${protocol}"; then
-        continue
-      fi
-      port="$(node_value "$tag" "port" 2>/dev/null || true)"
-      [ -n "${port}" ] || continue
-      probe_tcp_port "127.0.0.1" "${port}" "${MM_PROBE_TIMEOUT_S:-2}" &
-      jobs+=("$!")
-    done < <(iter_node_tags)
-    if [ "${#jobs[@]}" -eq 0 ]; then
-      return 1
-    fi
-    for job in "${jobs[@]}"; do
-      if wait "${job}" 2>/dev/null; then
-        _status=0
-        break
-      fi
-    done
-    [ "${_status}" = 0 ] && return 0
-    return 1
-  fi
-  while IFS= read -r tag; do
-    [ -n "${tag}" ] || continue
-    protocol="$(node_value "$tag" "protocol" 2>/dev/null || true)"
-    if ! tcp_probeable_protocol "${protocol}"; then
-      continue
-    fi
-    port="$(node_value "$tag" "port" 2>/dev/null || true)"
-    [ -n "${port}" ] || continue
-    if probe_tcp_port "127.0.0.1" "${port}" "${MM_PROBE_TIMEOUT_S:-2}"; then
-      return 0
-    fi
-  done < <(iter_node_tags)
-  return 1
+  local -a probe_ports=()
+  collect_tcp_probe_ports || return 1
+  probe_tcp_group "${probe_ports[@]}"
 }
 
 # P2：数据面探活三态。
@@ -283,13 +265,10 @@ any_node_port_alive() {
 #   1=存在 TCP 节点但全部不可探活（假死候选）
 #   2=无可 TCP 探活节点（全 UDP/空，不适用，调用方以进程存活为准）
 singbox_probe_status() {
-  local cnt
-  cnt="$(tcp_probeable_node_count)"
-  [ "${cnt}" -gt 0 ] || return 2
-  if any_node_port_alive; then
-    return 0
-  fi
-  return 1
+  local -a probe_ports=()
+  collect_tcp_probe_ports || return 1
+  [ "${#probe_ports[@]}" -gt 0 ] || return 2
+  probe_tcp_group "${probe_ports[@]}"
 }
 
 has_public_ipv4() {

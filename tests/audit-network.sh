@@ -28,6 +28,24 @@ fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 assert_eq() { [ "$1" = "$2" ] || fail "$3: expected <$1>, got <$2>"; ok "$3"; }
 reject() { if "$@" >/dev/null 2>&1; then fail "must reject: $*"; fi; }
 
+(
+  node_meta_bulk() {
+    printf x >>"$TEST_ROOT/reads"
+    printf 'udp\ttuic-v5\t14000\n'
+    for port in {14001..14019}; do printf 'tcp%s\tsnell\t%s\n' "$port" "$port"; done
+  }
+  probe_tcp_port() { printf '%s\n' "$2" >>"$TEST_ROOT/probes"; [ "$2" = 14019 ]; }
+  singbox_probe_status || fail 'second batch should find the live port'
+  [ "$(<"$TEST_ROOT/reads")" = x ] && [ "$(wc -l <"$TEST_ROOT/probes")" -eq 19 ] || fail 'probe batch did not use one TCP-only snapshot'
+  node_meta_bulk() { printf 'quic\thy2\t15000\n'; }
+  status=0; singbox_probe_status || status=$?
+  [ "$status" = 2 ] || fail 'QUIC-only result should be inapplicable'
+  node_meta_bulk() { return 1; }
+  status=0; singbox_probe_status || status=$?
+  [ "$status" = 1 ] || fail 'an unreadable snapshot must not look empty'
+)
+ok 'one snapshot covers all TCP batches and preserves tri-state probe results'
+
 for ip in 8.8.8.8 2606:4700:4700::1111 :: ::1 2001:db8::1 ::ffff:192.0.2.1 2001:db8::1.2.3.4; do is_ip_address "$ip" || fail "valid IP $ip"; done
 for ip in 01.2.3.4 256.1.1.1 1.2.3 : 1:2:3 1::2::3 1:2:3:4:5:6:7 2001:db8::1.2.3.999; do reject is_ip_address "$ip"; done
 for ip in 0.0.0.1 10.0.0.1 100.64.0.1 172.16.0.1 192.0.2.1 203.0.113.9 198.18.0.1 224.0.0.1 240.0.0.1 2001:db8::1 2001:0db8:0:0:0:0:0:1 ::ffff:8.8.8.8 fe80::1 febf::1 fc00::1 2001:20::1 3fff:fff::1; do is_private_ip "$ip" || fail "reserved IP $ip"; done

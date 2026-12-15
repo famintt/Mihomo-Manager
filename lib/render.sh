@@ -27,11 +27,15 @@ yaml_quote() {
 }
 
 yaml_emit() {
-  local format="$1" value quoted
+  local format="$1" value quoted LC_ALL=C
   local -a values=()
   shift
   for value in "$@"; do
-    quoted="$(yaml_quote "$value")" || return 1
+    if [[ "$value" != *[![:print:]]* && "$value" != *'"'* && "$value" != *'\'* ]]; then
+      quoted="\"$value\""
+    else
+      quoted="$(yaml_quote "$value")" || return 1
+    fi
     values+=("$quoted")
   done
   # shellcheck disable=SC2059  # 格式字符串来自固定的配置模板
@@ -52,13 +56,15 @@ render_effective_memory_kb() {
 # These are supported Hysteria2 listener keys in the pinned Mihomo core.
 # Receive credit grows on demand; small hosts use smaller per-connection ceilings.
 render_hy2_quic_windows() {
-  local memory stream connection
+  local memory stream connection initial_stream
   memory="$(render_effective_memory_kb)" || return 1
   if ((memory < 65536)); then stream=1048576; connection=4194304
   elif ((memory < 262144)); then stream=4194304; connection=16777216
   elif ((memory < 524288)); then stream=8388608; connection=33554432
   else stream=16777216; connection=67108864; fi
-  printf '    initial-stream-receive-window: %s\n    max-stream-receive-window: %s\n' "$((stream / 4))" "$stream"
+  initial_stream=$((stream / 4))
+  if ((memory >= 204800 && memory < 262144)); then stream=8388608; fi
+  printf '    initial-stream-receive-window: %s\n    max-stream-receive-window: %s\n' "$initial_stream" "$stream"
   printf '    initial-connection-receive-window: %s\n    max-connection-receive-window: %s\n' "$((connection / 4))" "$connection"
 }
 
@@ -85,7 +91,7 @@ render_dns_object() {
     *)
       __strategy=prefer_ipv4
       __bootstrap=8.8.8.8
-      __dns_servers="${__dns_servers:-https://1.1.1.1/dns-query,https://dns.google/resolve}"
+      __dns_servers="${__dns_servers:-https://1.1.1.1/dns-query,https://dns.google/dns-query}"
       ;;
   esac
 

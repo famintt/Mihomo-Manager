@@ -187,6 +187,13 @@ unset MM_TEST_MODE
 ok 'bootstrap verifies before sourcing and invokes shared transaction with test mode unset'
 HANDOFF_RESULT=53 reject install_bundle "${TEMP}/handoff.tgz"
 ok 'shared transaction failure propagates to bootstrap without a success result'
+(
+  unset vlrt snpt wspt tupt anypt hypt socks5pt argo
+  [ "$(snpt=31000 resolve_action)" = ins ] || exit 1
+  [ "$(snpt=31000 resolve_action rep)" = rep ] || exit 1
+  [ -z "$(vxpt=31000 resolve_action)" ]
+) || fail_test 'Snell-only bootstrap dispatch'
+ok 'bootstrap selects install for Snell, respects explicit action and ignores retired vxpt'
 
 # Exercise path/type attacks before extraction. Every archive is local and deliberately repinned
 # in this test process; production has no option to override its compiled bootstrap digest.

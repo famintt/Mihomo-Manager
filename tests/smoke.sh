@@ -622,7 +622,7 @@ rm -f "${tmpcfg}"
 #   strategy 跟随 ip_version；非法 scheme 不渲染；h3:// 归一为 https/dns-query） ---
 # 注意：env 赋值一律用“前缀+命令”形式，避免 eval 在顶层残留变量污染后续 render_config
 tmpcfg="$(mktemp "${TEST_ROOT}/cfg.XXXXXX")"
-assert_eval_true "B4 dns_servers 空 => 默认双源加密 DNS" '( render_dns_object ) >"${tmpcfg}"; grep -qE "^dns:" "${tmpcfg}" && grep -qE "https://1.1.1.1/dns-query" "${tmpcfg}" && grep -qE "https://dns.google/resolve" "${tmpcfg}" && grep -qE "strategy: prefer_ipv4" "${tmpcfg}"'
+assert_eval_true "B4 dns_servers 空 => 默认双源加密 DNS" '( render_dns_object ) >"${tmpcfg}"; grep -qE "^dns:" "${tmpcfg}" && grep -qF "https://1.1.1.1/dns-query" "${tmpcfg}" && grep -qF "https://dns.google/dns-query" "${tmpcfg}" && grep -qE "strategy: prefer_ipv4" "${tmpcfg}"'
 assert_eval_true "B4 双源显式渲染 dns 块(含 bootstrap)" '( dns_servers="https://1.1.1.1/dns-query,https://dns.google/resolve" render_dns_object ) >"${tmpcfg}"; grep -qE "default-nameserver:" "${tmpcfg}" && grep -qE "strategy: prefer_ipv4" "${tmpcfg}"'
 assert_eval_true "B4 ip_version=6 => strategy prefer_ipv6" '( ip_version=6 render_dns_object ) >"${tmpcfg}"; grep -qE "strategy: prefer_ipv6" "${tmpcfg}"'
 assert_eval_true "B4 h3:// 归一为 https/dns-query + prefer-h3" '( dns_servers="h3://dns.google" render_dns_object ) >"${tmpcfg}"; grep -qE "https://dns.google/dns-query" "${tmpcfg}" && grep -qE "prefer-h3: true" "${tmpcfg}"'
@@ -635,8 +635,7 @@ rm -f "${tmpcfg}"
 # --- A2：并行端口探活（桩函数：存活端口=11111 置于最后；死端口 sleep 超时后失败） ---
 assert_eval_true "A2 并行探活：存活端口在最后仍快速返回真（串行≈2s/并行≈1s）" '
   ( probe_tcp_port() { [ "$2" = "11111" ] && return 0; sleep "${3:-2}"; return 1; }
-    iter_node_tags() { printf "pa\npb\npc\n"; }
-    node_value() { case "$2" in protocol) printf "vless-reality"; return 0 ;; port) case "$1" in pa|pb) printf "22222" ;; pc) printf "11111" ;; *) return 1 ;; esac ;; *) return 1 ;; esac; }
+    node_meta_bulk() { printf "pa\tvless-reality\t22222\npb\tvless-reality\t22223\npc\tvless-reality\t11111\n"; }
     MM_PROBE_TIMEOUT_S=1
     SECONDS=0
     if any_node_port_alive; then rc=0; else rc=1; fi
@@ -644,15 +643,13 @@ assert_eval_true "A2 并行探活：存活端口在最后仍快速返回真（�
 '
 assert_eval_false "A2 并行探活：全部死端口快速失败" '
   ( probe_tcp_port() { sleep "${3:-2}"; return 1; }
-    iter_node_tags() { printf "pa\npb\n"; }
-    node_value() { case "$2" in protocol) printf "vless-reality"; return 0 ;; port) printf "22222" ;; *) return 1 ;; esac; }
+    node_meta_bulk() { printf "pa\tvless-reality\t22222\npb\tvless-reality\t22223\n"; }
     MM_PROBE_TIMEOUT_S=1
     if any_node_port_alive; then exit 0; else exit 1; fi )
 '
 assert_eval_true "A2 串行回退：存活端口返回真" '
   ( probe_tcp_port() { [ "$2" = "11111" ] && return 0; sleep "${3:-2}"; return 1; }
-    iter_node_tags() { printf "pa\npb\n"; }
-    node_value() { case "$2" in protocol) printf "vless-reality"; return 0 ;; port) case "$1" in pb) printf "11111" ;; *) printf "22222" ;; esac ;; *) return 1 ;; esac; }
+    node_meta_bulk() { printf "pa\tvless-reality\t22222\npb\tvless-reality\t11111\n"; }
     MM_PROBE_PARALLEL=0
     if any_node_port_alive; then exit 0; else exit 1; fi )
 '

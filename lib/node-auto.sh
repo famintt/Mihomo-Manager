@@ -23,7 +23,7 @@ resolve_short_ids() {
   IFS=',' read -r -a tokens <<<"${raw}"
   for tok in "${tokens[@]}"; do
     if [[ "${tok}" =~ ^[0-9a-fA-F]+$ ]] && [ $((${#tok} % 2)) -eq 0 ] &&
-      [ "${#tok}" -ge 2 ] && [ "${#tok}" -le 32 ]; then
+      [ "${#tok}" -ge 2 ] && [ "${#tok}" -le 16 ]; then
       if [ -n "${out}" ]; then
         out="${out},"
       fi
@@ -34,33 +34,35 @@ resolve_short_ids() {
   printf '%s' "${out}"
 }
 
-tls_sni_auto() {
-  local key="$1" fallback="$2" raw mode
-  raw="$(env_var "${key}")" || return 1
-  mode="$(env_var "cert")" || return 1
-  mode="${mode:-self}"
-  case "${raw,,}" in
-  "")
-    env_domain_or_default "${key}" "${fallback}"
-    ;;
-  auto)
-    if [ "${mode}" = "custom" ]; then
+auto_resolve_sni() {
+  local protocol key fallback raw mode selected best='' probed=0
+  mode="$(env_var cert)" || return 1
+  while read -r protocol _; do
+    fallback="$DEFAULT_TLS_SERVER"
+    case "$protocol" in
+      vless-reality) key=vl_sni; fallback="$DEFAULT_REALITY_SERVER" ;;
+      tuic-v5) key=tu_sni ;;
+      anytls) key=any_sni ;;
+      hy2) key=hy_sni ;;
+      *) continue ;;
+    esac
+    raw="$(env_var "$key")" || return 1
+    if [ "$key" = vl_sni ] && [ -z "$raw" ]; then raw=auto; fi
+    if [ "${raw,,}" != auto ]; then
+      selected="$(env_domain_or_default "$key" "$fallback")" || return 1
+    elif [ "$key" != vl_sni ] && [ "$mode" = custom ]; then
       print_warn "${key}=auto 不能用于自定义证书，回退 ${fallback}；请填写证书域名。"
-      printf '%s' "${fallback}"
-      return 0
+      selected="$fallback"
+    else
+      if [ "$probed" = 0 ]; then
+        print_info '正在检测 TLS SNI（TLS 1.3 + HTTP/2）...' >&2
+        best="$(detect_sni_best 2>/dev/null)" || best=''
+        probed=1
+      fi
+      selected="${best:-$fallback}"
     fi
-    if [ -n "${TLS_SNI_AUTO_CACHE:-}" ]; then
-      printf '%s' "${TLS_SNI_AUTO_CACHE}"
-      return 0
-    fi
-    print_info "正在检测 TLS SNI（TLS 1.3 + HTTP/2，自签证书）..." >&2
-    TLS_SNI_AUTO_CACHE="$(detect_sni_best 2>/dev/null || printf '%s' "${fallback}")" || return 1
-    printf '%s' "${TLS_SNI_AUTO_CACHE}"
-    ;;
-  *)
-    env_domain_or_default "${key}" "${fallback}"
-    ;;
-  esac
+    printf -v "ENV_${key^^}" '%s' "$selected" || return 1
+  done <<<"$1"
 }
 
 auto_cert_bundle() {
@@ -458,11 +460,10 @@ auto_install() {
   local action="$1"
   local tag port spec line backup_dir existing_tags requested_sub_mode
   local AUTO_INSTALL_OWNS_LOCK=false
-  local ENV_VL_SNI_RAW
   local added=0 failed=0
   local -a specs=()
   local ENV_NAME ENV_UUID ENV_PASSWD
-  local ENV_VL_SNI ENV_VX_SNI ENV_TU_SNI ENV_ANY_SNI ENV_HY_SNI ENV_WS_HOST ENV_WS_PATH ENV_CDN_HOST
+  local ENV_VL_SNI ENV_TU_SNI ENV_ANY_SNI ENV_HY_SNI ENV_WS_HOST ENV_WS_PATH ENV_CDN_HOST
   local ENV_WS_MODE ENV_CDN_PORT
   local ENV_ARGO_CDN_HOST ENV_ARGO_CDN_PORT
   local ENV_WS_CDN_CF_HOST ENV_WS_CDN_CF_PT ENV_WS_CDN_SNI
@@ -538,6 +539,8 @@ auto_install() {
     ensure_cloudflared_ready || { print_err "Argo 依赖准备失败，尚未修改节点。"; auto_install_abort; return 1; }
   fi
 
+  auto_resolve_sni "$spec" || { auto_install_abort; return 1; }
+
   # Append and replace share the same exact-snapshot rollback boundary.
   backup_dir="$(backup_state)" || { auto_install_abort; return 1; }
   _AUTO_ROLLBACK_DIR="$backup_dir"
@@ -565,16 +568,6 @@ auto_install() {
   ENV_UUID="$(env_var "uuid")" || { auto_install_abort; return 1; }
   ENV_PASSWD="$(env_var "passwd")" || { auto_install_abort; return 1; }
   # 域名类环境变量经白名单校验，非法值回退内置默认
-  ENV_VL_SNI_RAW="$(env_var "vl_sni")" || { auto_install_abort; return 1; }
-  if [ -z "${ENV_VL_SNI_RAW}" ] || [ "${ENV_VL_SNI_RAW,,}" = "auto" ]; then
-    ENV_VL_SNI="$(detect_sni_best 2>/dev/null || printf '%s' "${DEFAULT_REALITY_SERVER}")" || { auto_install_abort; return 1; }
-  else
-    ENV_VL_SNI="$(env_domain_or_default "vl_sni" "${DEFAULT_REALITY_SERVER}")" || { auto_install_abort; return 1; }
-  fi
-  ENV_VX_SNI="$(tls_sni_auto "vx_sni" "${DEFAULT_REALITY_SERVER}")" || { auto_install_abort; return 1; }
-  ENV_TU_SNI="$(tls_sni_auto "tu_sni" "${DEFAULT_TLS_SERVER}")" || { auto_install_abort; return 1; }
-  ENV_ANY_SNI="$(tls_sni_auto "any_sni" "${DEFAULT_TLS_SERVER}")" || { auto_install_abort; return 1; }
-  ENV_HY_SNI="$(tls_sni_auto "hy_sni" "${DEFAULT_TLS_SERVER}")" || { auto_install_abort; return 1; }
   ENV_WS_HOST="$(env_domain_or_default "ws_host" "${DEFAULT_TLS_SERVER}")" || { auto_install_abort; return 1; }
   ENV_WS_PATH="$(env_var "ws_path")" || { auto_install_abort; return 1; }
   ENV_WS_MODE="$(env_var "ws_mode")" || { auto_install_abort; return 1; }

@@ -91,7 +91,7 @@ detect_sni_best() {
   while IFS= read -r host; do
     [ -n "${host}" ] || continue
     (
-      t="$(curl -q -fsS --proto '=https' --http2 --tlsv1.3 -o /dev/null --connect-timeout 3 --max-time 6 \
+      t="$(LC_ALL=C curl -q -fsS --head --proto '=https' --http2 --tlsv1.3 -o /dev/null --connect-timeout 3 --max-time 6 \
         -w '%{time_appconnect}' "https://${host}" 2>/dev/null)" || exit 0
       printf '%s\t%s\n' "${host}" "${t}" >"${tmp}/${i}"
     ) &
@@ -148,7 +148,9 @@ cli_add() {
   else port=$(random_free_port); port=$(cli_normalize_port "$port") || { print_err "随机端口无效"; return 2; }; fi
   if [ -n "$argo_port" ]; then argo_port=$(cli_normalize_port "$argo_port") || { print_err "Argo 端口无效"; return 2; }; fi
   [ -n "$name" ] || name="$protocol-$port"
-  if [ "$sni" = auto ]; then sni=$(detect_sni_best || printf pypi.org); fi
+  case "$protocol" in
+    ws|vless-ws|vless-ws-tls) if [ "$sni" = auto ]; then sni=$(detect_sni_best || printf '%s' "$DEFAULT_TLS_SERVER"); fi ;;
+  esac
   export name
   [ -n "$uuid" ] && export uuid
   [ -n "$password" ] && export passwd="$password"

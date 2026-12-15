@@ -337,6 +337,7 @@ UNIT_LOAD_STATE=not-found; FAIL_SYSTEMCTL_STOP_MISSING=true
 stop_half_state() (
   # 用真实 stop_service，绕开上面的流程存根。
   . "${ROOT}/lib/service.sh"
+  systemd_available() { return 0; }
   stop_mihomo_pid_file() { return 0; }
   socks5_whitelist_cleanup() { return 0; }
   otter_stop_legacy_services() { return 0; }

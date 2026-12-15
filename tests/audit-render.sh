@@ -103,6 +103,9 @@ special+=$'\b\a'
 special+=$'\u2028\u2029\u0085'
 quoted="$(yaml_quote "$special")"
 assert_eq 'yaml_quote round trip' "$special" "$(printf '%s' "$quoted" | jq -Rr 'fromjson')"
+for scalar in '' 'simple: %s' '"' '\' '中文' "$special"; do
+  assert_eq 'scalar quoting equivalence' "$(yaml_quote "$scalar")" "$(yaml_emit '%s' "$scalar")"
+done
 [[ "$quoted" == *'\u2028'* && "$quoted" == *'\u0085'* ]] && pass=$((pass+1)) || { printf 'FAIL: yaml_quote escapes line separators\n' >&2; fail=$((fail+1)); }
 
 # Metadata is NUL-delimited but field contents retain tabs/newlines/CR/backslashes and empty indexes.
@@ -154,16 +157,18 @@ for line in 'keep-alive-idle: 120' 'tcp-concurrent: true' 'inbound-tfo: true' 'f
   assert_result "server transport setting $line" 0 grep -Fxq "$line" "$CONFIG_FILE"
 done
 assert_result 'obsolete keepalive key is absent' 1 grep -q '^tcp-keep-alive-idle:' "$CONFIG_FILE"
-for memory in 32768 131072 262144 524288; do
+for memory in 32768 131072 204799 204800 262143 262144 524288; do
   case "$memory" in
     32768) window=1048576; connection=4194304 ;;
-    131072) window=4194304; connection=16777216 ;;
+    131072|204799) window=4194304; connection=16777216 ;;
+    204800|262143) window=8388608; connection=16777216 ;;
     262144) window=8388608; connection=33554432 ;;
     *) window=16777216; connection=67108864 ;;
   esac
   hy2="$(NET_TUNE_MEM_KB=$memory render_inbound_for_tag hy)"
   assert_result "HY2 stream ceiling at $memory KiB" 0 grep -Fxq "    max-stream-receive-window: $window" <<<"$hy2"
   assert_result "HY2 connection ceiling at $memory KiB" 0 grep -Fxq "    max-connection-receive-window: $connection" <<<"$hy2"
+  assert_result "HY2 initial stream at $memory KiB" 0 grep -Fxq "    initial-stream-receive-window: $((connection / 16))" <<<"$hy2"
 done
 for memory in 131072 524288; do
   dns="$(NET_TUNE_MEM_KB=$memory dns_servers=https://1.1.1.1/dns-query render_dns_object)"
