@@ -94,7 +94,13 @@ singbox_healthy() {
     pid="$(systemctl show -p MainPID --value "${SERVICE_NAME}" 2>/dev/null || true)"
     [[ "${pid}" =~ ^[1-9][0-9]*$ ]] || return 1
   elif openrc_available; then
-    rc-service "${SERVICE_NAME}" status >/dev/null 2>&1 || return 1
+    rc-service "${SERVICE_NAME}" status >/dev/null 2>&1 || status=$?
+    # OpenRC 的 status 退出码 32/64 表示进程已崩溃；OpenRC 不会像 systemd 那样自动重启。
+    if [ "${status}" = 32 ] || [ "${status}" = 64 ]; then
+      print_warn "OpenRC 报告 mihomo 已崩溃（状态码 ${status}），看门狗立即重启。"
+      return 2
+    fi
+    [ "${status}" = 0 ] || return 1
   else
     pid="$(read_mihomo_pid_file 2>/dev/null || true)"
     [ -n "${pid}" ] && mihomo_process_matches "${pid}" || return 1
@@ -141,11 +147,66 @@ probe_fail_escalate() {
   restart_singbox
 }
 
+ensure_service_unit_files() {
+  if systemd_available; then
+    if [ ! -e "${SYSTEMD_SERVICE_FILE}" ]; then
+      print_warn "systemd 服务单元缺失，重建 ${SYSTEMD_SERVICE_FILE}。"
+      create_systemd_units || return 1
+    fi
+  elif openrc_available; then
+    if [ ! -e "${OPENRC_SERVICE_FILE}" ]; then
+      print_warn "OpenRC 服务脚本缺失，重建 ${OPENRC_SERVICE_FILE}。"
+      create_openrc_units || return 1
+    fi
+  fi
+  return 0
+}
+
+config_needs_render() {
+  local count
+  [ -f "${NODES_FILE}" ] || return 1
+  count="$(jq 'length' "${NODES_FILE}" 2>/dev/null)" || return 1
+  [[ "${count}" =~ ^[0-9]+$ ]] && [ "${count}" -gt 0 ] || return 1
+  [ ! -f "${CONFIG_FILE}" ] && return 0
+  ! grep -q '^listeners:' "${CONFIG_FILE}" 2>/dev/null
+}
+
 ensure_singbox() {
-  [ -x "${MIHOMO_BIN}" ] && [ -f "${CONFIG_FILE}" ] || return 0
-  if singbox_healthy; then
+  local unit_missing=0 rendered=0
+  [ -x "${MIHOMO_BIN}" ] || return 0
+  if { systemd_available && [ ! -e "${SYSTEMD_SERVICE_FILE}" ]; } ||
+    { openrc_available && [ ! -e "${OPENRC_SERVICE_FILE}" ]; }; then
+    unit_missing=1
+  fi
+  if ! ensure_service_unit_files; then
+    print_err "重建缺失的服务单元失败，跳过本次恢复。"
+    return 1
+  fi
+  if config_needs_render; then
+    print_warn "节点数据存在但 mihomo 配置缺失或未渲染，尝试重新生成配置。"
+    if ! MM_DEFER_WATCHDOG_ENABLE=1 render_config; then
+      print_err "watchdog 重建 mihomo 配置失败，等待人工修复。"
+      return 1
+    fi
+    rendered=1
+    rm -f -- "${RUNTIME_DIR}/probe_fail_count"
+  fi
+  [ -f "${CONFIG_FILE}" ] || return 0
+  if [ "${unit_missing}" = 1 ] || [ "${rendered}" = 1 ]; then
+    rm -f -- "${RUNTIME_DIR}/probe_fail_count"
+    restart_singbox
+    return $?
+  fi
+  local health_rc=0
+  singbox_healthy || health_rc=$?
+  if [ "${health_rc}" = 0 ]; then
     rm -f -- "${RUNTIME_DIR}/probe_fail_count"
     return 0
+  fi
+  if [ "${health_rc}" = 2 ]; then
+    rm -f -- "${RUNTIME_DIR}/probe_fail_count"
+    restart_singbox
+    return $?
   fi
   probe_fail_escalate
 }

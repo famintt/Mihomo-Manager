@@ -621,11 +621,26 @@ ensure_watchdog_enabled() {
     systemctl enable --now "${WATCHDOG_TIMER_NAME}" >/dev/null 2>&1 || return 1
     return 0
   fi
-  if openrc_available && command_exists rc-service && [ -x /etc/init.d/crond ]; then
-    rc-update add crond default >/dev/null 2>&1 || return 1
-    rc-service crond start >/dev/null 2>&1 || return 1
+  if openrc_available && command_exists rc-service; then
+    local cron_service
+    if cron_service="$(openrc_cron_service_name)"; then
+      rc-update add "${cron_service}" default >/dev/null 2>&1 || return 1
+      rc-service "${cron_service}" start >/dev/null 2>&1 || return 1
+    fi
   fi
   create_cron_watchdog
+}
+
+openrc_cron_service_name() {
+  # Alpine 的 cron 服务叫 crond；Debian/Ubuntu OpenRC 的 init 脚本叫 cron。
+  local init_dir="${MM_OPENRC_INIT_DIR:-/etc/init.d}"
+  if [ -x "${init_dir}/crond" ]; then
+    printf 'crond'
+  elif [ -x "${init_dir}/cron" ]; then
+    printf 'cron'
+  else
+    return 1
+  fi
 }
 
 create_cron_watchdog() {
@@ -654,11 +669,22 @@ service_state() {
   fi
 
   if openrc_available; then
+    rc=0
     if rc-service "${SERVICE_NAME}" status >/dev/null 2>&1; then
       printf '运行中'
     else
       rc=$?
-      case "$rc" in 3) printf '已停止' ;; *) printf '未知（服务查询失败，状态码 %s）' "$rc" ;; esac
+      if [ "$rc" = 1 ] && [ ! -e "${OPENRC_SERVICE_FILE:-}" ]; then
+        printf '未安装（缺少 OpenRC 服务脚本）'
+      else
+        case "$rc" in
+          3|16) printf '已停止' ;;
+          4) printf '停止中' ;;
+          8) printf '启动中' ;;
+          32|64) printf '异常（服务崩溃，状态码 %s）' "$rc" ;;
+          *) printf '未知（服务查询失败，状态码 %s）' "$rc" ;;
+        esac
+      fi
     fi
     return 0
   fi

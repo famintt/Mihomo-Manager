@@ -213,14 +213,21 @@ cli_status() {
 }
 
 cli_doctor() {
-  local fail=0 warn=0 cert avail_mb cc tags
+  local fail=0 warn=0 cert avail_mb cc tags state
   printf '== %s doctor ==\n' "$SCRIPT_VERSION"
   if [ -x "$MIHOMO_BIN" ]; then print_ok "mihomo 内核可执行"; else print_err "mihomo 内核不可执行：$MIHOMO_BIN"; fail=1; fi
   if [ -s "$CONFIG_FILE" ]; then print_ok "配置文件存在"; else print_err "配置文件缺失：$CONFIG_FILE"; fail=1; fi
   if [ -x "$MIHOMO_BIN" ] && [ -s "$CONFIG_FILE" ]; then
     if mihomo_validate_readonly "$CONFIG_FILE" >/dev/null 2>&1; then print_ok "配置校验通过"; else print_err "配置校验失败或现有服务身份不可用"; fail=1; fi
   fi
-  case "$(service_state)" in *运行中*) print_ok "服务运行中" ;; *未知*) print_warn "服务状态未知，查询未成功"; fail=1 ;; *) print_err "服务未运行"; fail=1 ;; esac
+  state="$(service_state)"
+  case "$state" in
+    *运行中*) print_ok "服务运行中" ;;
+    *未安装*) print_err "服务未安装：$state"; fail=1 ;;
+    *异常*) print_err "服务异常：$state"; fail=1 ;;
+    *未知*) print_warn "服务状态未知，查询未成功"; fail=1 ;;
+    *) print_err "服务未运行"; fail=1 ;;
+  esac
   if [ -r "$NODES_FILE" ]; then
     if tags="$(iter_node_tags)"; then
       verify_data_plane_ready || fail=1

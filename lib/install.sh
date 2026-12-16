@@ -1051,7 +1051,7 @@ install_core_snapshot_runtime() {
     printf 'service-active\t%s\n' "$active" >>"$txn/runtime.tsv" || return 1
     if [ "$backend" = openrc ]; then
       for key in service cron; do
-        if [ "$key" = service ]; then unit="$SERVICE_NAME"; else unit=crond; fi
+        if [ "$key" = service ]; then unit="$SERVICE_NAME"; else unit="$(openrc_cron_service_name || printf 'crond')"; fi
         enabled=false; active=false
         if rc-update show default 2>/dev/null | awk -v unit="$unit" '$1 == unit {found=1} END {exit !found}'; then enabled=true; fi
         if rc-service "$unit" status >/dev/null 2>&1; then active=true; fi
@@ -1255,13 +1255,13 @@ install_core_restore_runtime() {
     done
   elif [ "$backend" = openrc ]; then
     for key in service cron; do
-      if [ "$key" = service ]; then unit="$SERVICE_NAME"; else unit=crond; fi
+      if [ "$key" = service ]; then unit="$SERVICE_NAME"; else unit="$(openrc_cron_service_name || printf 'crond')"; fi
       enabled="$(install_core_value "$txn" "$key-openrc-enabled")" || return 1
       if [ "$enabled" = true ]; then rc-update add "$unit" default >/dev/null 2>&1 || return 1
       else rc-update del "$unit" default >/dev/null 2>&1 || return 1; fi
       if [ "$(install_core_value "$txn" "$key-openrc-active")" = true ]; then rc-service "$unit" start >/dev/null 2>&1 || return 1
       elif [ "$key" = service ] && [ ! -f "$OPENRC_SERVICE_FILE" ]; then :
-      elif [ "$key" = cron ] && [ ! -x /etc/init.d/crond ]; then :
+      elif [ "$key" = cron ] && ! openrc_cron_service_name >/dev/null; then :
       else rc-service "$unit" stop >/dev/null 2>&1 || return 1; fi
     done
   elif [ "$rollback" = true ] && [ "$active" = true ]; then start_service || return 1
