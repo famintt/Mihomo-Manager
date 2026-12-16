@@ -57,19 +57,18 @@ ensure_dependencies() {
   if ! deps_present; then
     local packages=()
     if command_exists apt-get; then
-      packages=(ca-certificates curl tar gzip git jq openssl procps iproute2 util-linux findutils grep sed gawk coreutils)
+      packages=(ca-certificates curl tar gzip jq openssl procps iproute2 util-linux findutils grep sed gawk coreutils)
     elif command_exists dnf || command_exists yum; then
-      packages=(ca-certificates curl tar gzip git jq openssl procps-ng iproute util-linux findutils grep sed gawk coreutils)
+      packages=(ca-certificates curl tar gzip jq openssl procps-ng iproute util-linux findutils grep sed gawk coreutils)
     elif command_exists apk; then
-      packages=(ca-certificates curl tar gzip git jq openssl procps iproute2 util-linux findutils grep sed gawk coreutils gcompat)
+      packages=(ca-certificates curl tar gzip jq openssl procps iproute2 util-linux findutils grep sed gawk coreutils gcompat)
     elif command_exists pacman; then
-      packages=(ca-certificates curl tar gzip git jq openssl procps-ng iproute2 util-linux findutils grep sed gawk coreutils)
+      packages=(ca-certificates curl tar gzip jq openssl procps-ng iproute2 util-linux findutils grep sed gawk coreutils)
     elif command_exists zypper; then
-      packages=(ca-certificates curl tar gzip git jq openssl procps iproute2 util-linux findutils grep sed gawk coreutils)
+      packages=(ca-certificates curl tar gzip jq openssl procps iproute2 util-linux findutils grep sed gawk coreutils)
     fi
 
     pkg_install "${packages[@]}" || print_warn "依赖安装未完全成功（软件源异常？），继续校验必需命令。"
-    command_exists git || print_warn "未安装 git：仅影响 mm update 的 tag 探测，其余功能正常（可用 MM_UPDATE_VERSION=vX.Y.Z 指定版本）。"
   fi
   verify_runtime_prereqs
 }
@@ -1469,16 +1468,13 @@ install_core() {
 }
 
 latest_release_tag() {
-  local remote="https://github.com/${REPO_OWNER}/${REPO_NAME}.git"
-  command_exists git || return 1
-  git ls-remote --tags --refs "$remote" 'refs/tags/v[0-9]*' 2>/dev/null |
-    awk '$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+$/ {sub("refs/tags/", "", $2); print $2}' |
-    LC_ALL=C sort -Vu | tail -n 1
+  # curl / wget / git 任一可用即可，不调用 GitHub APIs。
+  github_latest_release_tag "${REPO_OWNER}" "${REPO_NAME}" 'v[0-9]+\.[0-9]+\.[0-9]+'
 }
 
 update_script() {
   local latest_tag="${1:-${MM_UPDATE_VERSION:-}}"
-  if [ -z "$latest_tag" ]; then latest_tag="$(latest_release_tag)" || fatal "无法通过 Git tags 获取版本。"; fi
+  if [ -z "$latest_tag" ]; then latest_tag="$(latest_release_tag)" || fatal "无法获取最新版本号。"; fi
   [[ "$latest_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fatal "没有找到有效的语义版本 tag。"
   update_stage_record code preparing "$latest_tag" || fatal "无法记录代码更新阶段。"
   if ! install_release_bundle "$latest_tag"; then

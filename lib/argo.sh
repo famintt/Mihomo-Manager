@@ -381,16 +381,9 @@ cloudflared_pin_cache_file() {
   printf '%s/cloudflared-pin.env' "${BASE_DIR}"
 }
 
-# 解析官方最新 tag：只走 git 协议，不调用 GitHub REST/GraphQL API。
+# 解析官方最新 tag：curl / wget / git 任一可用即可，不调用 GitHub REST/GraphQL API。
 cloudflared_latest_tag() {
-  local out tag
-  command_exists git || return 1
-  out="$(timeout 25 git ls-remote --tags --refs https://github.com/cloudflare/cloudflared 2>/dev/null)" || return 1
-  tag="$(printf '%s\n' "$out" |
-    sed -n 's#.*refs/tags/\([0-9]\{4\}\.[0-9]\{1,\}\.[0-9]\{1,\}\)$#\1#p' |
-    sort -V | tail -n 1)"
-  [ -n "$tag" ] || return 1
-  printf '%s' "$tag"
+  github_latest_release_tag cloudflare cloudflared '[0-9]{4}\.[0-9]+\.[0-9]+'
 }
 
 # 读取本地 pin 缓存中某版本某架构的摘要；缓存只记录我们自己下载并计算过的值。

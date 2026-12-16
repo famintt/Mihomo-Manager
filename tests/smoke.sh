@@ -1017,6 +1017,13 @@ else
   assert_eq "git 不是必需依赖" "ok" "ok"
 fi
 
+# --- v1.5.7 版本发现：curl / wget / git 任一可用 ---
+assert_eval_true "latest_release_tag 跟随 releases/latest 网页重定向" 'out="$(command_exists() { return 0; }; curl() { printf "%s" "https://github.com/famintt/Mihomo-Manager/releases/tag/v9.9.9"; }; latest_release_tag 2>/dev/null)" && [ "$out" = "v9.9.9" ]'
+assert_eval_true "latest_release_tag 在无 curl 时回退 wget" 'out="$(command_exists() { [ "$1" = curl ] && return 1; return 0; }; wget() { printf "  Location: https://github.com/famintt/Mihomo-Manager/releases/tag/v9.9.8\n"; }; latest_release_tag 2>/dev/null)" && [ "$out" = "v9.9.8" ]'
+assert_eval_true "latest_release_tag 在无 curl/wget 时回退 git" 'out="$(command_exists() { case "$1" in curl|wget) return 1 ;; esac; return 0; }; git() { printf "abc\trefs/tags/v9.9.7\n"; }; latest_release_tag 2>/dev/null)" && [ "$out" = "v9.9.7" ]'
+assert_eval_true "cloudflared_latest_tag 在无 curl 时回退 wget" 'out="$(command_exists() { [ "$1" = curl ] && return 1; return 0; }; wget() { printf "  Location: https://github.com/cloudflare/cloudflared/releases/tag/2099.2.2\n"; }; cloudflared_latest_tag 2>/dev/null)" && [ "$out" = "2099.2.2" ]'
+assert_eval_true "cloudflared_latest_tag 在无 curl/wget 时回退 git" 'out="$(command_exists() { case "$1" in curl|wget) return 1 ;; esac; return 0; }; git() { printf "abc\trefs/tags/2099.2.1\n"; }; cloudflared_latest_tag 2>/dev/null)" && [ "$out" = "2099.2.1" ]'
+
 # --- cloudflared 固定版本与月度更新机制 ---
 assert_eval_true "cloudflared pin 为 2026.12.0" 'grep -qE "^CLOUDFLARED_VERSION=.*2026\\.12\\.0" "${ROOT_DIR}/metadata/upstream.env"'
 assert_eq "cloudflared 固定四架构摘要" "4" "$(sed -n '/declare -A CLOUDFLARED_SHA256=(/,/^)/p' "${ROOT_DIR}/metadata/upstream.env" | grep -cE '\[(amd64|arm64|armv7|armv6)\]="[0-9a-f]{64}"')"
