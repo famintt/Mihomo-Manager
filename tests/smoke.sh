@@ -1071,6 +1071,10 @@ assert_eval_true "安装器 bootstrap 安装 jq" 'grep -q "coreutils findutils g
 assert_eval_true "TOFU 默认关闭（无摘要时回退固定版本）" 'grep -q "CLOUDFLARED_ALLOW_TOFU:-0" "${ROOT_DIR}/lib/install.sh"'
 assert_eval_true "TOFU 摘要写盘失败即拒绝安装" 'awk "/^prepare_cloudflared_candidate\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep -q "无法写入 cloudflared 摘要缓存"'
 assert_eval_true "候选版本探测有超时" 'awk "/^prepare_cloudflared_candidate\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep "timeout 20" >/dev/null'
+# --- v1.5.8 SNI 候选与默认值改为冷门大学域名 ---
+assert_eval_true "SNI 候选使用大学域名" 'sni_candidates | grep -qx "www.waikato.ac.nz" && sni_candidates | grep -qx "www.hku.hk" && ! sni_candidates | grep -qx "pypi.org"'
+assert_eval_true "默认 SNI 改为大学域名" 'grep -q "DEFAULT_REALITY_SERVER=\"www.waikato.ac.nz\"" "${ROOT_DIR}/mm.sh" && grep -q "DEFAULT_TLS_SERVER=\"www.waikato.ac.nz\"" "${ROOT_DIR}/mm.sh"'
+assert_eval_true "interface 下拉列表同步大学域名" 'grep -q "www.ethz.ch" "${ROOT_DIR}/interface/index.html" && ! grep -q "pypi.org" "${ROOT_DIR}/interface/index.html"'
 echo "冒烟测试结果：通过 ${PASS}，失败 ${FAIL}"
 if [ "${FAIL}" -gt 0 ]; then
   exit 1
